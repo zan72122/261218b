@@ -1,0 +1,2946 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>金メダルは床の高さで決まる</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #1a243b;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // 仮想ワールドサイズ（iPad横画面 1180x820 前後に最適化した比率）
+  const WORLD_W = 1200;
+  const WORLD_H = 800;
+  const GROUND_Y = 692;
+  const PIVOT_X = 615;
+  const PIVOT_Y = 700;
+
+  let dpr = Math.min(window.devicePixelRatio || 1, 2);
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let cameraZoom = 1;
+  let targetCameraZoom = 1;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    viewScale = Math.min(w / WORLD_W, h / WORLD_H);
+    viewOffsetX = (w - WORLD_W * viewScale) * 0.5;
+    viewOffsetY = (h - WORLD_H * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // =========================================================
+  // WebAudio 手続き合成サウンドエンジン（外部音源なし）
+  // =========================================================
+  class SoundEngine {
+    constructor() {
+      this.ctx = null;
+      this.muted = false;
+      this.crowdGain = null;
+      this.crowdFilter = null;
+      this.crowdBoost = 0;
+      this.initialized = false;
+    }
+
+    init() {
+      if (this.initialized) {
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+        return;
+      }
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        this.ctx = new AudioCtx();
+        if (this.ctx.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+        this.setupCrowdAmbience();
+        this.initialized = true;
+      } catch (e) {}
+    }
+
+    setupCrowdAmbience() {
+      if (!this.ctx) return;
+      const sampleRate = this.ctx.sampleRate;
+      const length = sampleRate * 3;
+      const buffer = this.ctx.createBuffer(1, length, sampleRate);
+      const data = buffer.getChannelData(0);
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        b3 = 0.86650 * b3 + white * 0.3104856;
+        b4 = 0.55000 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.0168980;
+        const env = 0.75 + 0.25 * Math.sin((i / sampleRate) * Math.PI * 2 * 1.7);
+        data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.04 * env;
+        b6 = white * 0.115926;
+      }
+
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = buffer;
+      noise.loop = true;
+
+      this.crowdFilter = this.ctx.createBiquadFilter();
+      this.crowdFilter.type = 'bandpass';
+      this.crowdFilter.frequency.value = 750;
+      this.crowdFilter.Q.value = 0.9;
+
+      this.crowdGain = this.ctx.createGain();
+      this.crowdGain.gain.value = 0.0;
+
+      noise.connect(this.crowdFilter);
+      this.crowdFilter.connect(this.crowdGain);
+      this.crowdGain.connect(this.ctx.destination);
+      noise.start();
+    }
+
+    updateCrowd(audienceRatio, time, dt) {
+      if (!this.ctx || !this.crowdGain || !this.crowdFilter) return;
+      this.crowdBoost = Math.max(0, this.crowdBoost - dt * 0.9);
+      if (this.muted) {
+        this.crowdGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08);
+        return;
+      }
+      const baseLevel = 0.018 + audienceRatio * 0.11 + this.crowdBoost * 0.12;
+      const flutter = 1 + 0.15 * Math.sin(time * 4.3) + 0.1 * Math.cos(time * 7.1);
+      this.crowdGain.gain.setTargetAtTime(Math.min(0.28, baseLevel * flutter), this.ctx.currentTime, 0.1);
+      this.crowdFilter.frequency.setTargetAtTime(650 + audienceRatio * 500 + this.crowdBoost * 350, this.ctx.currentTime, 0.12);
+    }
+
+    cheer(amount = 0.8) {
+      this.crowdBoost = Math.min(1.3, this.crowdBoost + amount);
+    }
+
+    playSlide(progressRatio) {
+      if (!this.ctx || this.muted) return;
+      try {
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(220 + progressRatio * 200, now);
+        gain.gain.setValueAtTime(0.04, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.05);
+      } catch (e) {}
+    }
+
+    // 抜く音（気持ちよくポンッ！と抜ける）
+    playPull() {
+      if (!this.ctx || this.muted) return;
+      try {
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const oscPop = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        oscPop.type = 'triangle';
+        osc.frequency.setValueAtTime(280, now);
+        osc.frequency.exponentialRampToValueAtTime(760, now + 0.11);
+        oscPop.frequency.setValueAtTime(420, now);
+        oscPop.frequency.exponentialRampToValueAtTime(880, now + 0.08);
+        gain.gain.setValueAtTime(0.28, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+        osc.connect(gain);
+        oscPop.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        oscPop.start(now);
+        osc.stop(now + 0.14);
+        oscPop.stop(now + 0.09);
+      } catch (e) {}
+    }
+
+    // 自分の台に積む音（木琴のように高さで音程アップ＋しっかり響く着地音）
+    playStack(heightCount) {
+      if (!this.ctx || this.muted) return;
+      try {
+        const now = this.ctx.currentTime;
+        const scale = [261.63, 293.66, 329.63, 392.00, 440.00, 523.25, 587.33, 659.25, 783.99, 880.00];
+        const freq = scale[heightCount % scale.length] * (1 + Math.floor(heightCount / scale.length) * 0.25);
+        const osc = this.ctx.createOscillator();
+        const osc2 = this.ctx.createOscillator();
+        const thud = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        const thudGain = this.ctx.createGain();
+
+        osc.type = 'sine';
+        osc2.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, now);
+        osc2.frequency.setValueAtTime(freq * 2, now);
+        gain.gain.setValueAtTime(0.26, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+
+        thud.type = 'sine';
+        thud.frequency.setValueAtTime(165, now);
+        thud.frequency.exponentialRampToValueAtTime(75, now + 0.07);
+        thudGain.gain.setValueAtTime(0.22, now);
+        thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+
+        osc.connect(gain);
+        osc2.connect(gain);
+        gain.connect(this.ctx.destination);
+        thud.connect(thudGain);
+        thudGain.connect(this.ctx.destination);
+
+        osc.start(now);
+        osc2.start(now);
+        thud.start(now);
+        osc.stop(now + 0.25);
+        osc2.stop(now + 0.14);
+        thud.stop(now + 0.085);
+      } catch (e) {}
+    }
+
+    // 空の段階が進んだときの優しいチャイム
+    playStageAdvance(stageIdx) {
+      if (!this.ctx || this.muted) return;
+      try {
+        const now = this.ctx.currentTime;
+        const base = stageIdx === 1 ? 392.0 : 440.0;
+        [1, 1.25, 1.5].forEach((m, i) => {
+          const t = now + i * 0.09;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(base * m, t);
+          gain.gain.setValueAtTime(0.14, t);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(t);
+          osc.stop(t + 0.48);
+        });
+        this.cheer(0.6);
+      } catch (e) {}
+    }
+
+    playWobble() {
+      if (!this.ctx || this.muted) return;
+      try {
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(145, now);
+        osc.frequency.linearRampToValueAtTime(105, now + 0.08);
+        gain.gain.setValueAtTime(0.06, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.095);
+      } catch (e) {}
+    }
+
+    // 積み木が崩れる音＋子どもの無邪気な笑い声風サウンド
+    playCollapse() {
+      if (!this.ctx || this.muted) return;
+      try {
+        const now = this.ctx.currentTime;
+        for (let i = 0; i < 7; i++) {
+          const t = now + i * 0.05 + Math.random() * 0.02;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'square';
+          osc.frequency.setValueAtTime(160 + Math.random() * 230, t);
+          osc.frequency.exponentialRampToValueAtTime(88, t + 0.075);
+          gain.gain.setValueAtTime(0.11, t);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(t);
+          osc.stop(t + 0.09);
+        }
+        const laughNotes = [587.33, 659.25, 783.99];
+        laughNotes.forEach((f, idx) => {
+          const t = now + 0.22 + idx * 0.11;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(f, t);
+          osc.frequency.exponentialRampToValueAtTime(f * 1.12, t + 0.08);
+          gain.gain.setValueAtTime(0.14, t);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(t);
+          osc.stop(t + 0.11);
+        });
+        this.cheer(0.55);
+      } catch (e) {}
+    }
+
+    playMedal(isPlayer) {
+      if (!this.ctx || this.muted) return;
+      try {
+        const now = this.ctx.currentTime;
+        const notes = isPlayer
+          ? [523.25, 659.25, 783.99, 1046.50, 1318.51]
+          : [523.25, 440.00, 392.00];
+        notes.forEach((f, i) => {
+          const t = now + i * 0.065;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(f, t);
+          gain.gain.setValueAtTime(isPlayer ? 0.20 : 0.1, t);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(t);
+          osc.stop(t + 0.3);
+        });
+        if (isPlayer) this.cheer(0.95);
+      } catch (e) {}
+    }
+
+    playFanfare() {
+      if (!this.ctx || this.muted) return;
+      try {
+        const now = this.ctx.currentTime;
+        const melody = [
+          { f: 523.25, t: 0.00, d: 0.16 },
+          { f: 523.25, t: 0.18, d: 0.16 },
+          { f: 523.25, t: 0.36, d: 0.16 },
+          { f: 659.25, t: 0.54, d: 0.42 },
+          { f: 587.33, t: 1.00, d: 0.18 },
+          { f: 659.25, t: 1.20, d: 0.18 },
+          { f: 783.99, t: 1.42, d: 0.75 },
+          { f: 1046.50, t: 2.22, d: 0.95 }
+        ];
+        melody.forEach(n => {
+          [1, 0.5].forEach((harm, hi) => {
+            const osc = this.ctx.createOscillator();
+            const filter = this.ctx.createBiquadFilter();
+            const gain = this.ctx.createGain();
+            osc.type = hi === 0 ? 'sawtooth' : 'triangle';
+            osc.frequency.setValueAtTime(n.f * harm, now + n.t);
+            filter.type = 'lowpass';
+            filter.frequency.setValueAtTime(2200, now + n.t);
+            gain.gain.setValueAtTime(0.001, now + n.t);
+            gain.gain.linearRampToValueAtTime(hi === 0 ? 0.16 : 0.1, now + n.t + 0.03);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + n.t + n.d);
+            osc.connect(filter);
+            filter.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(now + n.t);
+            osc.stop(now + n.t + n.d + 0.05);
+          });
+        });
+        this.cheer(1.3);
+      } catch (e) {}
+    }
+
+    playFireworkLaunch() {
+      if (!this.ctx || this.muted) return;
+      try {
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(280, now);
+        osc.frequency.exponentialRampToValueAtTime(920, now + 0.35);
+        gain.gain.setValueAtTime(0.05, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.38);
+      } catch (e) {}
+    }
+
+    playFireworkBoom() {
+      if (!this.ctx || this.muted) return;
+      try {
+        const now = this.ctx.currentTime;
+        const len = Math.floor(this.ctx.sampleRate * 0.45);
+        const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+          d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (this.ctx.sampleRate * 0.11));
+        }
+        const src = this.ctx.createBufferSource();
+        src.buffer = buf;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(420, now);
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(0.26, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+        src.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.ctx.destination);
+        src.start(now);
+      } catch (e) {}
+    }
+  }
+
+  const sound = new SoundEngine();
+
+  // =========================================================
+  // カラー・ユーティリティ
+  // =========================================================
+  const BLOCK_PALETTE = [
+    { main: '#FF6B6B', light: '#FFA3A3', dark: '#D64545', pattern: 'dots' },
+    { main: '#4ECDC4', light: '#8AEBE4', dark: '#2CA39B', pattern: 'stripes' },
+    { main: '#FFD166', light: '#FFE7A8', dark: '#D9A736', pattern: 'stars' },
+    { main: '#6BCB77', light: '#A2E8AA', dark: '#46A352', pattern: 'dots' },
+    { main: '#A685E2', light: '#CCB8F5', dark: '#7D5BBE', pattern: 'stripes' },
+    { main: '#FF9F43', light: '#FFC58A', dark: '#D67A22', pattern: 'stars' }
+  ];
+
+  // 空の4段階カラー（0: 昼 → 1: 夕方 → 2: 夕焼け → 3: 夜空＆花火）
+  // 抜いた本数10本ごとに明確に1段進む（0〜9本=昼、10〜19本=夕方、20〜29本=夕焼け、30本=花火フィナーレ）
+  const SKY_STAGES = [
+    { top: [64, 174, 252], mid: [144, 218, 255], bot: [224, 246, 255], ground: [244, 222, 178] }, // 0: 明るい昼
+    { top: [92, 138, 218], mid: [252, 186, 102], bot: [255, 228, 145], ground: [236, 198, 144] }, // 1: 黄金の夕方
+    { top: [54, 38, 118],  mid: [222, 76, 98],   bot: [255, 142, 74],  ground: [198, 142, 118] }, // 2: 濃い夕焼け
+    { top: [12, 18, 52],   mid: [28, 40, 94],    bot: [54, 62, 122],   ground: [122, 110, 124] }  // 3: 夜空＆花火
+  ];
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function lerpRGB(c1, c2, t) {
+    const r = Math.round(lerp(c1[0], c2[0], t));
+    const g = Math.round(lerp(c1[1], c2[1], t));
+    const b = Math.round(lerp(c1[2], c2[2], t));
+    return `rgb(${r},${g},${b})`;
+  }
+
+  function clamp(v, min, max) {
+    return Math.max(min, Math.min(max, v));
+  }
+
+  function drawRoundedRect(x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function drawStarShape(cx, cy, spikes, outerR, innerR) {
+    let rot = (Math.PI / 2) * 3;
+    const step = Math.PI / spikes;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - outerR);
+    for (let i = 0; i < spikes; i++) {
+      ctx.lineTo(cx + Math.cos(rot) * outerR, cy + Math.sin(rot) * outerR);
+      rot += step;
+      ctx.lineTo(cx + Math.cos(rot) * innerR, cy + Math.sin(rot) * innerR);
+      rot += step;
+    }
+    ctx.closePath();
+  }
+
+  // =========================================================
+  // ゲーム定数・状態管理
+  // =========================================================
+  const PULLS_PER_STAGE = 10;     // 10本抜くごとに空が1段階進む
+  const TOTAL_PULLS_FINALE = 30;  // 30本（3段階×10本）で花火フィナーレ
+  const STAGE_FALLBACK_TIME = 24; // 放置でもゆっくり段階が進む時間（秒）
+  const PULL_DISTANCE = 32;       // 短い横ドラッグ（32px）で確実に気持ちよく1本抜ける！
+
+  const BLOCK_W = 122;
+  const BLOCK_H = 19;
+  const PODIUM_BASE_W = 148;
+  const PODIUM_BASE_H = 34;
+
+  let blockIdCounter = 1;
+  function createBlock(colorIndex) {
+    const idx = colorIndex !== undefined ? colorIndex : Math.floor(Math.random() * BLOCK_PALETTE.length);
+    return {
+      id: blockIdCounter++,
+      colorIndex: idx,
+      offsetX: 0,
+      highlight: 0,
+      landPop: 0
+    };
+  }
+
+  // 雲（6個：常時流れる）
+  const clouds = [];
+  for (let i = 0; i < 6; i++) {
+    clouds.push({
+      x: i * 240 + Math.random() * 80,
+      y: 78 + (i % 3) * 56 + Math.random() * 20,
+      scale: 0.78 + (i % 3) * 0.24,
+      speed: 15 + (i % 4) * 5
+    });
+  }
+
+  // 夜空の星（38個）
+  const nightStars = [];
+  for (let i = 0; i < 38; i++) {
+    nightStars.push({
+      x: 80 + Math.random() * (WORLD_W - 120),
+      y: 25 + Math.random() * 320,
+      size: 1.6 + Math.random() * 2.5,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+
+  // 万国旗（28枚）＋ 飾り風船＆提灯（10個）＝ 合計38個の旗・飾り（20個以上を維持）
+  const buntingFlags = [];
+  const flagColors = ['#FF595E', '#FFCA3A', '#8AC926', '#1982C4', '#6A4C93', '#FF924C', '#FFFFFF'];
+  for (let rope = 0; rope < 2; rope++) {
+    const count = 14;
+    for (let i = 0; i < count; i++) {
+      const t = (i + 0.5) / count;
+      buntingFlags.push({
+        rope,
+        t,
+        color: flagColors[(i + rope * 3) % flagColors.length],
+        accent: flagColors[(i + rope * 2 + 2) % flagColors.length],
+        shape: (i + rope) % 3,
+        phase: i * 0.45 + rope * 1.2
+      });
+    }
+  }
+
+  const decorations = [];
+  const balloonPositions = [135, 205, 455, 765, 1030, 1115];
+  balloonPositions.forEach((bx, idx) => {
+    decorations.push({
+      type: 'balloon',
+      x: bx,
+      y: 485 + (idx % 2) * 28,
+      color: flagColors[idx % (flagColors.length - 1)],
+      phase: idx * 0.9
+    });
+  });
+  const lanternPositions = [185, 465, 765, 1055];
+  lanternPositions.forEach((lx, idx) => {
+    decorations.push({
+      type: 'lantern',
+      x: lx,
+      y: 168 + (idx % 2) * 18,
+      phase: idx * 1.1
+    });
+  });
+
+  // 観客（最大38人：30人以上を維持）
+  const MAX_AUDIENCE = 38;
+  const INITIAL_AUDIENCE = 12;
+  const audienceMembers = [];
+  const shirtColors = ['#FF7675', '#74B9FF', '#55EFC4', '#FFEAA7', '#A29BFE', '#FAB1A0', '#81ECEC', '#FD79A8'];
+  const hairColors = ['#3D2B1F', '#5C4033', '#2C221E', '#7A5230', '#4A3728'];
+  for (let i = 0; i < MAX_AUDIENCE; i++) {
+    const row = i < 20 ? 0 : 1;
+    const indexInRow = row === 0 ? i : i - 20;
+    const totalInRow = row === 0 ? 20 : 18;
+    const spreadX = 96 + (indexInRow + 0.5) * ((WORLD_W - 140) / totalInRow) + (row === 1 ? 12 : -8);
+    audienceMembers.push({
+      x: spreadX,
+      baseY: row === 0 ? GROUND_Y - 14 : GROUND_Y - 46,
+      row,
+      shirt: shirtColors[i % shirtColors.length],
+      hair: hairColors[i % hairColors.length],
+      hasCap: i % 3 === 0,
+      capColor: flagColors[i % flagColors.length],
+      phase: Math.random() * Math.PI * 2,
+      speed: 2.8 + Math.random() * 2.4,
+      scale: row === 0 ? 0.92 : 0.82,
+      appearAnim: i < INITIAL_AUDIENCE ? 1 : 0
+    });
+  }
+
+  // ゲーム進行変数
+  let gameTime = 0;
+  let stageTimer = 0;
+  let skyStage = 0;           // 0: 昼, 1: 夕方, 2: 夕焼け, 3: 夜空（花火）
+  let skyBlend = 0;           // 現在のskyStageへ滑らかかつ素早く移る補間値
+  let prevSkyStage = 0;
+  let skyTransitionFlash = 0; // 段階変化時のキラキラ演出
+  let isFinale = false;
+  let finaleTimer = 0;
+  let pulledCount = 0;
+  let activeAudienceCount = INITIAL_AUDIENCE;
+  let idleTime = 0;
+  let rivalAddTimer = 7.0;
+
+  // 抜ける積み木に順番に光る輪を表示するシーケンサー
+  let hintRingTimer = 0;
+  let hintStep = 0;
+
+  let towers = [];
+  let flyingBlocks = [];
+  let pullGhosts = [];
+  let fallenBlocks = [];
+  let particles = [];
+  let fireworks = [];
+  let fireworkSchedule = [];
+  let medalHistory = []; // メダルが自分の首に来た回数の記録帯（細い明るい縦帯に大きな金メダルが1列に並ぶ）
+
+  let medal = {
+    holderIndex: 1,
+    x: 615,
+    y: 300,
+    startX: 615,
+    startY: 300,
+    flying: false,
+    flyProgress: 1,
+    sparklePhase: 0
+  };
+
+  let drag = {
+    active: false,
+    pointerId: null,
+    towerIndex: -1,
+    blockIndex: -1,
+    startX: 0,
+    startY: 0,
+    prevX: 0,
+    prevY: 0,
+    roughness: 0,
+    slideSoundCooldown: 0,
+    wobbleSoundCooldown: 0
+  };
+
+  // 表彰台3つの初期化（各台の積み木はすべて12本以上：左12本、中央20本、右16本）
+  // プレイヤーの子（左の台）は childScale: 1.3 で1.3倍大きくする！
+  function initGame() {
+    stageTimer = 0;
+    skyStage = 0;
+    prevSkyStage = 0;
+    skyBlend = 1;
+    skyTransitionFlash = 0;
+    isFinale = false;
+    finaleTimer = 0;
+    pulledCount = 0;
+    activeAudienceCount = INITIAL_AUDIENCE;
+    idleTime = 1.5;
+    rivalAddTimer = 7.0;
+    hintRingTimer = 0;
+    hintStep = 0;
+
+    audienceMembers.forEach((m, i) => {
+      m.appearAnim = i < INITIAL_AUDIENCE ? 1 : 0;
+    });
+
+    const configs = [
+      { x: 315, count: 12, isPlayer: true,  childScale: 1.3, headband: '#FF4757', emblem: 'star' },
+      { x: 615, count: 20, isPlayer: false, childScale: 1.0, headband: '#2E86DE', emblem: 'circle' },
+      { x: 915, count: 16, isPlayer: false, childScale: 1.0, headband: '#F9CA24', emblem: 'diamond' }
+    ];
+
+    towers = configs.map((cfg, idx) => {
+      const blocks = [];
+      for (let i = 0; i < cfg.count; i++) {
+        blocks.push(createBlock((i + idx * 2) % BLOCK_PALETTE.length));
+      }
+      return {
+        index: idx,
+        x: cfg.x,
+        isPlayer: cfg.isPlayer,
+        childScale: cfg.childScale,
+        headband: cfg.headband,
+        emblem: cfg.emblem,
+        blocks,
+        visualHeight: cfg.count * BLOCK_H,
+        bounceY: 0,
+        bounceVel: 0,
+        wobble: 0,
+        wobblePhase: Math.random() * Math.PI * 2,
+        sitTimer: 0,
+        blinkTimer: 1.5 + Math.random() * 2,
+        isBlinking: false,
+        poseTimer: 2 + Math.random() * 3,
+        poseType: 0,
+        poseAnim: 0,
+        stackGlow: 0
+      };
+    });
+
+    flyingBlocks = [];
+    pullGhosts = [];
+    fallenBlocks = [];
+    particles = [];
+    fireworks = [];
+    fireworkSchedule = [];
+    medalHistory = [];
+
+    // 初期一番高いのは中央（20本）
+    medal.holderIndex = 1;
+    const neck = getChildNeckPos(towers[1]);
+    medal.x = neck.x;
+    medal.y = neck.y;
+    medal.flying = false;
+    medal.flyProgress = 1;
+
+    drag.active = false;
+    cameraZoom = 1;
+    targetCameraZoom = 1;
+  }
+
+  function getTowerTopY(tower) {
+    return GROUND_Y - PODIUM_BASE_H - tower.visualHeight + tower.bounceY;
+  }
+
+  function getChildNeckPos(tower) {
+    const topY = getTowerTopY(tower);
+    const sc = tower.childScale || 1.0;
+    const sitOffset = tower.sitTimer > 0 ? 22 * sc : 0;
+    const swayX = Math.sin(tower.wobblePhase) * tower.wobble * 16;
+    return {
+      x: tower.x + swayX,
+      y: topY - 54 * sc + sitOffset
+    };
+  }
+
+  // 空の段階を1段進める（10本抜くごと、または時間経過フォールバック）
+  function advanceSkyStage(targetStage) {
+    if (targetStage <= skyStage || targetStage > 3) return;
+    prevSkyStage = skyStage;
+    skyStage = targetStage;
+    skyBlend = 0;
+    stageTimer = 0;
+    skyTransitionFlash = 1.0;
+
+    if (skyStage === 3) {
+      startFinale();
+    } else {
+      sound.playStageAdvance(skyStage);
+    }
+  }
+
+  // 一番高い位置にいる子を判定し、金メダルを自動移動させる
+  function checkAndMoveMedal() {
+    let bestIdx = medal.holderIndex;
+    let highestY = Infinity;
+
+    towers.forEach((t, idx) => {
+      const sc = t.childScale || 1.0;
+      const neckY = (GROUND_Y - PODIUM_BASE_H - t.blocks.length * BLOCK_H) - 54 * sc + (t.sitTimer > 0 ? 22 * sc : 0);
+      if (neckY < highestY - 1) {
+        highestY = neckY;
+        bestIdx = idx;
+      } else if (Math.abs(neckY - highestY) <= 1 && idx === medal.holderIndex) {
+        bestIdx = idx;
+      }
+    });
+
+    if (bestIdx !== medal.holderIndex) {
+      medal.holderIndex = bestIdx;
+      medal.startX = medal.x;
+      medal.startY = medal.y;
+      medal.flying = true;
+      medal.flyProgress = 0;
+      sound.playMedal(bestIdx === 0);
+
+      for (let i = 0; i < 16; i++) {
+        const ang = (Math.PI * 2 * i) / 16;
+        particles.push({
+          x: medal.x,
+          y: medal.y,
+          vx: Math.cos(ang) * (60 + Math.random() * 80),
+          vy: Math.sin(ang) * (60 + Math.random() * 80),
+          size: 4 + Math.random() * 4,
+          color: '#FFD700',
+          life: 0.6,
+          maxLife: 0.6,
+          star: true
+        });
+      }
+    }
+  }
+
+  // 画面左端の細く明るい縦帯に、大きな金メダル絵を1つずつ縦一列に並べて記録
+  function getMedalRibbonTargetY(index, totalCount) {
+    const startY = 104;
+    const maxBottomY = 740;
+    const count = Math.max(1, totalCount);
+    const step = Math.min(54, (maxBottomY - startY) / Math.max(1, count));
+    return startY + index * step;
+  }
+
+  function recordPlayerMedal() {
+    const idx = medalHistory.length;
+    const total = idx + 1;
+    // 既存メダルの並び間隔も自動調整して重ならず大きく見せる
+    medalHistory.forEach((m, i) => {
+      m.targetY = getMedalRibbonTargetY(i, total);
+    });
+    medalHistory.push({
+      x: medal.x,
+      y: medal.y,
+      targetX: 40, // 細い左帯（幅56px, x=12..68）の中央
+      targetY: getMedalRibbonTargetY(idx, total),
+      anim: 0,
+      scalePop: 1.55
+    });
+  }
+
+  // 床に散らばる積み木を追加（消えずに式の終わりまで蓄積し、当日の様子そのものになる）
+  function spawnFallenClutterBlock(x, y, colorIndex, dirSign, extraSpread = 1) {
+    const sign = dirSign !== 0 ? dirSign : (Math.random() < 0.5 ? -1 : 1);
+    fallenBlocks.push({
+      colorIndex,
+      x,
+      y,
+      vx: sign * (70 + Math.random() * 175 * extraSpread),
+      vy: -95 - Math.random() * 135,
+      angle: (Math.random() - 0.5) * 0.35,
+      vAngle: sign * (2.6 + Math.random() * 4.8),
+      // 表彰台の前後の床一面に立体的に散らばって積もる
+      groundY: GROUND_Y + 2 + Math.random() * 68,
+      settled: false
+    });
+  }
+
+  // =========================================================
+  // 積み木の引き抜き・飛翔・崩れ・花火生成
+  // =========================================================
+  function pullBlockSuccess(towerIndex, blockIndex, dirSign) {
+    const tower = towers[towerIndex];
+    if (!tower || blockIndex < 0 || blockIndex >= tower.blocks.length) return;
+
+    const [removed] = tower.blocks.splice(blockIndex, 1);
+    const blockY = GROUND_Y - PODIUM_BASE_H - (blockIndex + 0.5) * BLOCK_H;
+    const pullX = tower.x + removed.offsetX;
+
+    sound.playPull();
+
+    // 抜けた瞬間の「スポッ！」輪っか＆ショックウェーブ演出
+    pullGhosts.push({
+      x: pullX,
+      y: blockY,
+      dirSign,
+      color: BLOCK_PALETTE[removed.colorIndex].light,
+      life: 0.34,
+      maxLife: 0.34
+    });
+
+    // 抜いた台が少し揺れてガタンと低くなる
+    tower.wobble = Math.min(1.0, tower.wobble + 0.36);
+    tower.bounceY = -10;
+    tower.bounceVel = 52;
+
+    // 引き抜いた勢いで時々1本、余った木片ブロックが床にもコロッとこぼれ落ち、式の進行とともに床が賑やかに散らかる
+    if (tower.blocks.length > 5 && pulledCount % 3 === 1) {
+      const spillColor = (removed.colorIndex + 2) % BLOCK_PALETTE.length;
+      spawnFallenClutterBlock(tower.x - dirSign * 30, blockY, spillColor, -dirSign, 1.1);
+    }
+
+    // 抜いた場所からキラキラ木屑パーティクル
+    for (let i = 0; i < 12; i++) {
+      particles.push({
+        x: pullX + dirSign * 36,
+        y: blockY,
+        vx: dirSign * (60 + Math.random() * 120),
+        vy: -55 + Math.random() * 110,
+        size: 3.5 + Math.random() * 3.5,
+        color: i % 2 === 0 ? '#FFF3B0' : BLOCK_PALETTE[removed.colorIndex].light,
+        life: 0.45,
+        maxLife: 0.45,
+        star: i % 2 === 0
+      });
+    }
+
+    // 自分の台の頂上へ大きく弧を描いて飛んでいき、カチッと積み上がる！
+    const playerTower = towers[0];
+    const pendingOnPlayer = flyingBlocks.filter(f => f.targetTowerIndex === 0).length;
+    const destBlockIndex = playerTower.blocks.length + pendingOnPlayer;
+    const destY = GROUND_Y - PODIUM_BASE_H - (destBlockIndex + 0.5) * BLOCK_H;
+
+    flyingBlocks.push({
+      block: removed,
+      startX: pullX,
+      startY: blockY,
+      targetTowerIndex: 0,
+      destBlockIndex,
+      destX: playerTower.x,
+      destY,
+      arcHeight: 145 + Math.min(90, Math.abs(pullX - playerTower.x) * 0.18),
+      progress: 0,
+      duration: 0.48, // 飛んで積み上がる軌跡が目でしっかり追える気持ちよい速度
+      trail: []
+    });
+
+    // 抜いた本数をカウント（10本ごとに空が1段進む！）
+    pulledCount++;
+    const targetAudience = Math.min(MAX_AUDIENCE, INITIAL_AUDIENCE + Math.floor(pulledCount * 0.95));
+    if (targetAudience > activeAudienceCount) {
+      activeAudienceCount = targetAudience;
+      sound.cheer(0.28);
+    }
+
+    const stageByPulls = Math.min(3, Math.floor(pulledCount / PULLS_PER_STAGE));
+    if (stageByPulls > skyStage) {
+      advanceSkyStage(stageByPulls);
+    }
+
+    checkAndMoveMedal();
+  }
+
+  function triggerTowerCollapse(towerIndex, grabbedBlockIndex, dirSign) {
+    const tower = towers[towerIndex];
+    if (!tower || tower.blocks.length === 0) return;
+
+    sound.playCollapse();
+    tower.wobble = 1.18;
+    tower.sitTimer = 1.4; // 子どもは笑って座り込む（怪我はしない）
+
+    // 崩れたときに4〜6本の積み木が床に派手に散らばって残り、床の散らかりで式の盛り上がりが一目瞭然になる！
+    const dropIndices = [];
+    if (grabbedBlockIndex >= 0 && grabbedBlockIndex < tower.blocks.length) {
+      dropIndices.push(grabbedBlockIndex);
+    }
+    const targetDropCount = Math.min(tower.blocks.length, 4 + Math.floor(Math.random() * 2));
+    for (let i = 0; dropIndices.length < targetDropCount && i < tower.blocks.length; i++) {
+      const topCandidate = tower.blocks.length - 1 - i;
+      if (topCandidate >= 0 && !dropIndices.includes(topCandidate)) {
+        dropIndices.push(topCandidate);
+      }
+    }
+    dropIndices.sort((a, b) => b - a);
+
+    dropIndices.forEach((bIdx, order) => {
+      if (bIdx >= 0 && bIdx < tower.blocks.length) {
+        const [b] = tower.blocks.splice(bIdx, 1);
+        const startY = GROUND_Y - PODIUM_BASE_H - (bIdx + 0.5) * BLOCK_H;
+        const spreadDir = order === 0 && dirSign !== 0 ? dirSign : (order % 2 === 0 ? -1 : 1);
+        spawnFallenClutterBlock(
+          tower.x + (order === 0 ? b.offsetX : (Math.random() - 0.5) * 36),
+          startY,
+          b.colorIndex,
+          spreadDir,
+          1.25
+        );
+      }
+    });
+
+    const topY = getTowerTopY(tower);
+    for (let i = 0; i < 12; i++) {
+      particles.push({
+        x: tower.x + (Math.random() - 0.5) * 70,
+        y: topY - 40,
+        vx: (Math.random() - 0.5) * 125,
+        vy: -70 - Math.random() * 85,
+        size: 5 + Math.random() * 3.5,
+        color: i % 2 === 0 ? '#FFE66D' : '#FF9FF3',
+        life: 0.75,
+        maxLife: 0.75,
+        star: true
+      });
+    }
+
+    checkAndMoveMedal();
+  }
+
+  // フィナーレ開始（花火18発以上をスケジュール：仕様の10発以上を満たす）
+  function startFinale() {
+    if (isFinale) return;
+    isFinale = true;
+    skyStage = 3;
+    finaleTimer = 0;
+    drag.active = false;
+    activeAudienceCount = MAX_AUDIENCE;
+    sound.playFanfare();
+
+    fireworkSchedule = [];
+    for (let i = 0; i < 18; i++) {
+      fireworkSchedule.push({
+        delay: 0.2 + i * 0.48 + (Math.random() * 0.16),
+        x: 130 + ((i * 197 + 80) % (WORLD_W - 220)),
+        targetY: 105 + (i % 4) * 48 + Math.random() * 30,
+        fired: false
+      });
+    }
+
+    for (let i = 0; i < 60; i++) {
+      particles.push({
+        x: 100 + Math.random() * (WORLD_W - 150),
+        y: -20 - Math.random() * 180,
+        vx: (Math.random() - 0.5) * 65,
+        vy: 55 + Math.random() * 85,
+        size: 5 + Math.random() * 4,
+        color: flagColors[i % flagColors.length],
+        life: 4.5,
+        maxLife: 4.5,
+        star: i % 3 === 0
+      });
+    }
+  }
+
+  function launchFirework(x, targetY) {
+    const palette = ['#FF595E', '#FFCA3A', '#8AC926', '#4CC9F0', '#F72585', '#FFD166', '#B5179E'];
+    const color = palette[Math.floor(Math.random() * palette.length)];
+    const subColor = palette[Math.floor(Math.random() * palette.length)];
+    sound.playFireworkLaunch();
+    fireworks.push({
+      phase: 'rocket',
+      x,
+      y: GROUND_Y - 20,
+      targetY: clamp(targetY, 85, 360),
+      vy: -640,
+      color,
+      subColor,
+      sparks: []
+    });
+  }
+
+  function explodeFirework(fw) {
+    fw.phase = 'exploded';
+    sound.playFireworkBoom();
+    const count = 46;
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.08;
+      const spd = 95 + Math.random() * 135;
+      fw.sparks.push({
+        x: fw.x,
+        y: fw.y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        color: i % 2 === 0 ? fw.color : fw.subColor,
+        size: 3.2 + Math.random() * 2.8,
+        life: 1.15 + Math.random() * 0.45,
+        maxLife: 1.6
+      });
+    }
+    for (let i = 0; i < 18; i++) {
+      const ang = (Math.PI * 2 * i) / 18;
+      const spd = 45 + Math.random() * 35;
+      fw.sparks.push({
+        x: fw.x,
+        y: fw.y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        color: '#FFF8D6',
+        size: 2.6,
+        life: 0.85,
+        maxLife: 0.85
+      });
+    }
+  }
+
+  // =========================================================
+  // 座標変換＆タッチ・ドラッグ入力処理
+  // =========================================================
+  function screenToUI(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  function screenToWorld(clientX, clientY) {
+    const ui = screenToUI(clientX, clientY);
+    return {
+      x: PIVOT_X + (ui.x - PIVOT_X) / cameraZoom,
+      y: PIVOT_Y + (ui.y - PIVOT_Y) / cameraZoom
+    };
+  }
+
+  function onPointerDown(e) {
+    e.preventDefault();
+    sound.init();
+    idleTime = 0;
+
+    const uiPos = screenToUI(e.clientX, e.clientY);
+
+    // 右上：サウンドON/OFFアイコンボタン判定
+    if (Math.hypot(uiPos.x - 1146, uiPos.y - 46) <= 34) {
+      sound.muted = !sound.muted;
+      return;
+    }
+
+    // フィナーレ中：右下のリプレイボタン判定、それ以外はタップ位置に花火を追加打ち上げ
+    if (isFinale) {
+      if (finaleTimer > 2.0 && Math.hypot(uiPos.x - 1120, uiPos.y - 720) <= 52) {
+        initGame();
+        return;
+      }
+      const wPos = screenToWorld(e.clientX, e.clientY);
+      launchFirework(clamp(wPos.x, 100, WORLD_W - 80), clamp(wPos.y, 90, 340));
+      return;
+    }
+
+    if (drag.active) return;
+
+    const wPos = screenToWorld(e.clientX, e.clientY);
+
+    // ライバルの台（index 1 または 2）の積み木を掴む判定（当たり判定を広く取り5歳児の指でも確実に掴める）
+    for (let tIdx = 1; tIdx <= 2; tIdx++) {
+      const tower = towers[tIdx];
+      if (tower.sitTimer > 0 || tower.blocks.length === 0) continue;
+
+      const topStackY = GROUND_Y - PODIUM_BASE_H - tower.blocks.length * BLOCK_H;
+      const botStackY = GROUND_Y - PODIUM_BASE_H;
+
+      if (Math.abs(wPos.x - tower.x) <= BLOCK_W * 0.92 && wPos.y >= topStackY - 18 && wPos.y <= botStackY + 18) {
+        const rawIdx = Math.floor((botStackY - wPos.y) / BLOCK_H);
+        const bIdx = clamp(rawIdx, 0, tower.blocks.length - 1);
+        drag.active = true;
+        drag.pointerId = e.pointerId;
+        drag.towerIndex = tIdx;
+        drag.blockIndex = bIdx;
+        drag.startX = wPos.x;
+        drag.startY = wPos.y;
+        drag.prevX = wPos.x;
+        drag.prevY = wPos.y;
+        drag.roughness = tower.wobble * 0.45;
+        tower.blocks[bIdx].highlight = 1;
+        sound.playSlide(0.15);
+        if (canvas.setPointerCapture) {
+          try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+        }
+        break;
+      }
+    }
+  }
+
+  function onPointerMove(e) {
+    if (!drag.active || e.pointerId !== drag.pointerId) return;
+    e.preventDefault();
+    idleTime = 0;
+
+    const tower = towers[drag.towerIndex];
+    if (!tower || drag.blockIndex >= tower.blocks.length || isFinale) {
+      drag.active = false;
+      return;
+    }
+
+    const wPos = screenToWorld(e.clientX, e.clientY);
+    const dx = wPos.x - drag.startX;
+    const dy = wPos.y - drag.startY;
+    const stepX = wPos.x - drag.prevX;
+    const stepY = wPos.y - drag.prevY;
+    drag.prevX = wPos.x;
+    drag.prevY = wPos.y;
+
+    const block = tower.blocks[drag.blockIndex];
+    // 指の動き以上に積み木がグイッと横にスライドして抜ける手応えを強調（1.45倍追従）
+    block.offsetX = clamp(dx * 1.45, -105, 105);
+    block.highlight = 1;
+
+    // 通常の横ドラッグでは絶対に邪魔せず確実に抜け、上下に激しくガシャガシャ揺らしたり超高速で暴れたときだけ崩れるバランス
+    if (Math.abs(stepX) > 95) {
+      drag.roughness += (Math.abs(stepX) - 95) * 0.018;
+    }
+    if (Math.abs(stepY) > 18 && Math.abs(stepY) > Math.abs(stepX) * 0.85) {
+      drag.roughness += (Math.abs(stepY) - 18) * 0.032;
+    }
+    if (Math.abs(dy) > 44 && Math.abs(dy) > Math.abs(dx) * 1.1) {
+      drag.roughness += (Math.abs(dy) - 44) * 0.018;
+    }
+
+    if (drag.roughness > 0.42) {
+      tower.wobble = Math.max(tower.wobble, Math.min(1.0, drag.roughness * 0.78));
+      if (drag.wobbleSoundCooldown <= 0) {
+        sound.playWobble();
+        drag.wobbleSoundCooldown = 0.14;
+      }
+    } else if (Math.abs(stepX) > 2 && drag.slideSoundCooldown <= 0) {
+      sound.playSlide(clamp(Math.abs(dx) / PULL_DISTANCE, 0, 1));
+      drag.slideSoundCooldown = 0.06;
+    }
+
+    // 縦に雑に揺らしすぎた場合はその場でガラガラ崩れる
+    if (drag.roughness >= 1.18) {
+      const dirSign = dx >= 0 ? 1 : -1;
+      const tIdx = drag.towerIndex;
+      const bIdx = drag.blockIndex;
+      drag.active = false;
+      triggerTowerCollapse(tIdx, bIdx, dirSign);
+      return;
+    }
+
+    // 短い横ドラッグ（PULL_DISTANCE = 32px）で確実に気持ちよく1本抜ける！
+    if (Math.abs(dx) >= PULL_DISTANCE) {
+      const dirSign = dx >= 0 ? 1 : -1;
+      const tIdx = drag.towerIndex;
+      const bIdx = drag.blockIndex;
+      const tooRough = drag.roughness >= 0.96;
+      drag.active = false;
+      if (tooRough) {
+        triggerTowerCollapse(tIdx, bIdx, dirSign);
+      } else {
+        pullBlockSuccess(tIdx, bIdx, dirSign);
+      }
+    }
+  }
+
+  function onPointerUp(e) {
+    if (!drag.active || e.pointerId !== drag.pointerId) return;
+    e.preventDefault();
+    const tower = towers[drag.towerIndex];
+    if (tower && tower.blocks[drag.blockIndex]) {
+      const wPos = screenToWorld(e.clientX, e.clientY);
+      const dx = wPos.x - drag.startX;
+      // 少しだけ横にフリックして指を離した場合（18px以上）でも気持ちよく抜けるアシスト
+      if (Math.abs(dx) >= 18 && drag.roughness < 0.92) {
+        const dirSign = dx >= 0 ? 1 : -1;
+        const tIdx = drag.towerIndex;
+        const bIdx = drag.blockIndex;
+        drag.active = false;
+        pullBlockSuccess(tIdx, bIdx, dirSign);
+        return;
+      }
+      if (drag.roughness >= 1.0) {
+        const dirSign = dx >= 0 ? 1 : -1;
+        triggerTowerCollapse(drag.towerIndex, drag.blockIndex, dirSign);
+      }
+    }
+    drag.active = false;
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown, { passive: false });
+  window.addEventListener('pointermove', onPointerMove, { passive: false });
+  window.addEventListener('pointerup', onPointerUp, { passive: false });
+  window.addEventListener('pointercancel', onPointerUp, { passive: false });
+
+  // =========================================================
+  // 毎フレーム更新処理（放置しても世界が常に動き続ける）
+  // =========================================================
+  function update(dt) {
+    gameTime += dt;
+    idleTime += dt;
+
+    if (drag.slideSoundCooldown > 0) drag.slideSoundCooldown -= dt;
+    if (drag.wobbleSoundCooldown > 0) drag.wobbleSoundCooldown -= dt;
+
+    // 抜ける積み木に順番に表示される光る輪の更新
+    hintRingTimer += dt;
+    if (hintRingTimer >= 0.72) {
+      hintRingTimer -= 0.72;
+      hintStep++;
+    }
+
+    // 空のブレンドと段階進行（抜いた本数10本ごとに即段階アップ＋放置時もSTAGE_FALLBACK_TIMEごとに進行）
+    if (skyBlend < 1) {
+      skyBlend = Math.min(1, skyBlend + dt * 0.85);
+    }
+    if (skyTransitionFlash > 0) {
+      skyTransitionFlash = Math.max(0, skyTransitionFlash - dt * 0.9);
+    }
+
+    if (!isFinale) {
+      stageTimer += dt;
+      if (stageTimer >= STAGE_FALLBACK_TIME) {
+        advanceSkyStage(skyStage + 1);
+      }
+      const rivalBlocksLeft = towers[1].blocks.length + towers[2].blocks.length;
+      if (rivalBlocksLeft === 0 && flyingBlocks.length === 0) {
+        advanceSkyStage(3);
+      }
+    } else {
+      finaleTimer += dt;
+      fireworkSchedule.forEach(item => {
+        if (!item.fired && finaleTimer >= item.delay) {
+          item.fired = true;
+          launchFirework(item.x, item.targetY);
+        }
+      });
+      if (finaleTimer > 10.5 && Math.random() < dt * 0.9) {
+        launchFirework(130 + Math.random() * (WORLD_W - 220), 105 + Math.random() * 200);
+      }
+    }
+
+    // ライバルの子どもも時々自分で積み木を足して背伸びし、抜く対象を補充（30本以上抜ける＆メダル争奪が続く）
+    if (!isFinale) {
+      rivalAddTimer -= dt;
+      if (rivalAddTimer <= 0) {
+        const lowStock = (towers[1].blocks.length + towers[2].blocks.length) < 12;
+        rivalAddTimer = lowStock ? 4.2 : (6.8 + Math.random() * 2.6);
+        const candidates = [towers[1], towers[2]].filter(t => t.sitTimer <= 0 && t.blocks.length < 26);
+        if (candidates.length > 0) {
+          candidates.sort((a, b) => lowStock ? (a.blocks.length - b.blocks.length) : (b.blocks.length - a.blocks.length));
+          const actor = candidates[0];
+          const addNum = actor.blocks.length < 6 ? 3 : 2;
+          for (let k = 0; k < addNum; k++) {
+            actor.blocks.unshift(createBlock());
+          }
+          actor.bounceY = -10;
+          actor.bounceVel = 42;
+          sound.playStack(actor.blocks.length);
+          checkAndMoveMedal();
+        }
+      }
+    }
+
+    // 雲が常時流れる
+    clouds.forEach(c => {
+      c.x += c.speed * dt;
+      if (c.x > WORLD_W + 180) c.x = -180;
+    });
+
+    // 観客の増加アニメとざわめき音
+    audienceMembers.forEach((m, i) => {
+      if (i < activeAudienceCount && m.appearAnim < 1) {
+        m.appearAnim = Math.min(1, m.appearAnim + dt * 2.8);
+      }
+    });
+    const audienceRatio = clamp((activeAudienceCount - INITIAL_AUDIENCE) / (MAX_AUDIENCE - INITIAL_AUDIENCE), 0, 1);
+    sound.updateCrowd(isFinale ? 1 : audienceRatio, gameTime, dt);
+
+    // 各表彰台と子どものアニメーション更新
+    let maxChildTopExtent = 20 * BLOCK_H + 130;
+    towers.forEach((t, tIdx) => {
+      const targetH = t.blocks.length * BLOCK_H;
+      t.visualHeight += (targetH - t.visualHeight) * Math.min(1, dt * 16);
+      const childHeadRoom = 115 * (t.childScale || 1.0);
+      maxChildTopExtent = Math.max(maxChildTopExtent, t.visualHeight + childHeadRoom);
+
+      if (t.stackGlow > 0) {
+        t.stackGlow = Math.max(0, t.stackGlow - dt * 2.2);
+      }
+
+      t.bounceY += t.bounceVel * dt;
+      t.bounceVel -= t.bounceY * 220 * dt;
+      t.bounceVel *= Math.pow(0.06, dt);
+      if (Math.abs(t.bounceY) < 0.2 && Math.abs(t.bounceVel) < 0.5) {
+        t.bounceY = 0;
+        t.bounceVel = 0;
+      }
+
+      t.wobblePhase += dt * (11 + t.wobble * 10);
+      if (!drag.active || drag.towerIndex !== tIdx) {
+        t.wobble = Math.max(0, t.wobble - dt * 0.68);
+      }
+
+      if (t.sitTimer > 0) {
+        t.sitTimer = Math.max(0, t.sitTimer - dt);
+        if (t.sitTimer === 0) {
+          t.bounceY = -9;
+          t.bounceVel = 30;
+        }
+      }
+
+      t.blinkTimer -= dt;
+      if (t.blinkTimer <= 0) {
+        if (!t.isBlinking) {
+          t.isBlinking = true;
+          t.blinkTimer = 0.13;
+        } else {
+          t.isBlinking = false;
+          t.blinkTimer = 2.0 + Math.random() * 2.8;
+        }
+      }
+
+      t.poseTimer -= dt;
+      if (t.poseTimer <= 0) {
+        t.poseType = (t.poseType === 0) ? (1 + Math.floor(Math.random() * 3)) : 0;
+        t.poseTimer = t.poseType === 0 ? (2.2 + Math.random() * 2.8) : (1.1 + Math.random() * 0.9);
+      }
+      t.poseAnim += dt * 5;
+
+      t.blocks.forEach((b, bIdx) => {
+        const isGrabbed = drag.active && drag.towerIndex === tIdx && drag.blockIndex === bIdx;
+        if (!isGrabbed) {
+          b.offsetX *= Math.pow(0.001, dt);
+          if (Math.abs(b.offsetX) < 0.2) b.offsetX = 0;
+          b.highlight = Math.max(0, b.highlight - dt * 3.2);
+        }
+        if (b.landPop > 0) {
+          b.landPop = Math.max(0, b.landPop - dt * 3.8);
+        }
+      });
+    });
+
+    // 1.3倍の大きなプレイヤーが高くなっても頭上まで気持ちよく収まる動的カメラズーム
+    const requiredHeight = maxChildTopExtent + PODIUM_BASE_H + 50;
+    const availableHeight = GROUND_Y - 72;
+    targetCameraZoom = clamp(availableHeight / Math.max(availableHeight, requiredHeight), 0.44, 1.0);
+    cameraZoom += (targetCameraZoom - cameraZoom) * Math.min(1, dt * 4.5);
+
+    // 抜けた場所のゴースト波紋更新
+    for (let i = pullGhosts.length - 1; i >= 0; i--) {
+      pullGhosts[i].life -= dt;
+      if (pullGhosts[i].life <= 0) pullGhosts.splice(i, 1);
+    }
+
+    // 抜けた積み木が飛んで自分の台の頂上へはっきり積み上がる更新処理
+    for (let i = flyingBlocks.length - 1; i >= 0; i--) {
+      const fb = flyingBlocks[i];
+      fb.progress += dt / fb.duration;
+      const destTower = towers[fb.targetTowerIndex];
+
+      // 自分の台の頂上（新しい最上段位置）をめがけて飛ぶことで「飛んで自分の台に積み上がった！」ことが一目で分かる
+      fb.destX = destTower.x;
+      fb.destY = GROUND_Y - PODIUM_BASE_H - (destTower.blocks.length + 0.5) * BLOCK_H;
+
+      const t = clamp(fb.progress, 0, 1);
+      const ease = 1 - Math.pow(1 - t, 2.4);
+      const curX = lerp(fb.startX, fb.destX, ease);
+      const curY = lerp(fb.startY, fb.destY, ease) - Math.sin(t * Math.PI) * fb.arcHeight;
+      fb.trail.push({ x: curX, y: curY, life: 0.22 });
+      if (fb.trail.length > 10) fb.trail.shift();
+      fb.trail.forEach(tr => { tr.life -= dt; });
+
+      if (fb.progress >= 1) {
+        fb.block.offsetX = 0;
+        fb.block.highlight = 1.0;
+        fb.block.landPop = 1.0; // 着地時にぷるんと拡大ポップ
+        destTower.blocks.push(fb.block);
+        destTower.bounceY = -14;
+        destTower.bounceVel = 68;
+        destTower.stackGlow = 1.0;
+        sound.playStack(destTower.blocks.length);
+
+        const stackTopY = GROUND_Y - PODIUM_BASE_H - destTower.blocks.length * BLOCK_H;
+        for (let k = 0; k < 14; k++) {
+          particles.push({
+            x: destTower.x + (Math.random() - 0.5) * (BLOCK_W + 20),
+            y: stackTopY + 6,
+            vx: (Math.random() - 0.5) * 165,
+            vy: -35 - Math.random() * 85,
+            size: 4.5 + Math.random() * 3.5,
+            color: k % 2 === 0 ? '#FFE66D' : '#FFFFFF',
+            life: 0.5,
+            maxLife: 0.5,
+            star: true
+          });
+        }
+
+        flyingBlocks.splice(i, 1);
+        checkAndMoveMedal();
+      }
+    }
+
+    // 崩れて床に散らばった積み木の物理演算（左の細いメダル帯 68px 以降〜画面右端まで床一面に残る）
+    fallenBlocks.forEach(fb => {
+      if (fb.settled) return;
+      fb.vy += 880 * dt;
+      fb.x += fb.vx * dt;
+      fb.y += fb.vy * dt;
+      fb.angle += fb.vAngle * dt;
+
+      if (fb.x < 105) {
+        fb.x = 105;
+        fb.vx = Math.abs(fb.vx) * 0.55;
+      } else if (fb.x > WORLD_W - 65) {
+        fb.x = WORLD_W - 65;
+        fb.vx = -Math.abs(fb.vx) * 0.55;
+      }
+
+      if (fb.y >= fb.groundY) {
+        fb.y = fb.groundY;
+        if (Math.abs(fb.vy) > 65) {
+          fb.vy = -fb.vy * 0.38;
+          fb.vx *= 0.72;
+          fb.vAngle *= 0.6;
+        } else {
+          fb.vy = 0;
+          fb.vx *= 0.7;
+          fb.vAngle = 0;
+          fb.angle = Math.round(fb.angle / Math.PI) * Math.PI + clamp(fb.angle - Math.round(fb.angle / Math.PI) * Math.PI, -0.26, 0.26);
+          if (Math.abs(fb.vx) < 4) {
+            fb.settled = true;
+          }
+        }
+      }
+    });
+
+    // 金メダルの自動移動アニメーション
+    medal.sparklePhase += dt * 4;
+    const holder = towers[medal.holderIndex];
+    const targetNeck = getChildNeckPos(holder);
+    if (medal.flying) {
+      medal.flyProgress += dt * 2.1;
+      const t = clamp(medal.flyProgress, 0, 1);
+      const ease = 1 - Math.pow(1 - t, 3);
+      const arc = Math.sin(t * Math.PI) * 105;
+      medal.x = lerp(medal.startX, targetNeck.x, ease);
+      medal.y = lerp(medal.startY, targetNeck.y, ease) - arc;
+
+      if (Math.random() < 0.75) {
+        particles.push({
+          x: medal.x + (Math.random() - 0.5) * 14,
+          y: medal.y + (Math.random() - 0.5) * 14,
+          vx: (Math.random() - 0.5) * 30,
+          vy: 15 + Math.random() * 25,
+          size: 3.8,
+          color: '#FFF3B0',
+          life: 0.4,
+          maxLife: 0.4,
+          star: true
+        });
+      }
+
+      if (medal.flyProgress >= 1) {
+        medal.flying = false;
+        medal.x = targetNeck.x;
+        medal.y = targetNeck.y;
+        if (medal.holderIndex === 0) {
+          recordPlayerMedal();
+        }
+      }
+    } else {
+      medal.x += (targetNeck.x - medal.x) * Math.min(1, dt * 18);
+      medal.y += (targetNeck.y - medal.y) * Math.min(1, dt * 18);
+    }
+
+    // 左端の細いメダル帯アニメーション
+    medalHistory.forEach(mh => {
+      if (mh.anim < 1) {
+        mh.anim = Math.min(1, mh.anim + dt * 2.5);
+        const ease = 1 - Math.pow(1 - mh.anim, 3);
+        mh.curX = lerp(mh.x, mh.targetX, ease);
+        mh.curY = lerp(mh.y, mh.targetY, ease) - Math.sin(mh.anim * Math.PI) * 55;
+      } else {
+        mh.curX += (mh.targetX - mh.curX) * Math.min(1, dt * 12);
+        mh.curY += (mh.targetY - mh.curY) * Math.min(1, dt * 12);
+        mh.scalePop += (1 - mh.scalePop) * Math.min(1, dt * 10);
+      }
+    });
+
+    // パーティクル更新
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        particles.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 120 * dt;
+    }
+
+    // 花火の更新
+    for (let i = fireworks.length - 1; i >= 0; i--) {
+      const fw = fireworks[i];
+      if (fw.phase === 'rocket') {
+        fw.y += fw.vy * dt;
+        fw.vy *= Math.pow(0.55, dt);
+        particles.push({
+          x: fw.x + (Math.random() - 0.5) * 4,
+          y: fw.y + 6,
+          vx: (Math.random() - 0.5) * 18,
+          vy: 30 + Math.random() * 30,
+          size: 2.5,
+          color: '#FFE599',
+          life: 0.22,
+          maxLife: 0.22,
+          star: false
+        });
+        if (fw.y <= fw.targetY || fw.vy > -90) {
+          explodeFirework(fw);
+        }
+      } else {
+        for (let s = fw.sparks.length - 1; s >= 0; s--) {
+          const sp = fw.sparks[s];
+          sp.life -= dt;
+          if (sp.life <= 0) {
+            fw.sparks.splice(s, 1);
+            continue;
+          }
+          sp.x += sp.vx * dt;
+          sp.y += sp.vy * dt;
+          sp.vx *= Math.pow(0.35, dt);
+          sp.vy = sp.vy * Math.pow(0.35, dt) + 85 * dt;
+        }
+        if (fw.sparks.length === 0) {
+          fireworks.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  // =========================================================
+  // 描画処理
+  // =========================================================
+  function getSkyInterpolation() {
+    const stageA = SKY_STAGES[prevSkyStage];
+    const stageB = SKY_STAGES[skyStage];
+    const t = clamp(skyBlend, 0, 1);
+    const overallProgress = clamp((prevSkyStage + (skyStage - prevSkyStage) * t) / 3, 0, 1);
+    return { stageA, stageB, t, progress: overallProgress };
+  }
+
+  function drawSkyAndGround(screenW, screenH) {
+    const { stageA, stageB, t, progress } = getSkyInterpolation();
+    const topCol = lerpRGB(stageA.top, stageB.top, t);
+    const midCol = lerpRGB(stageA.mid, stageB.mid, t);
+    const botCol = lerpRGB(stageA.bot, stageB.bot, t);
+    const groundCol = lerpRGB(stageA.ground, stageB.ground, t);
+
+    const horizonScreenY = viewOffsetY + viewScale * (PIVOT_Y + (GROUND_Y - 35 - PIVOT_Y) * cameraZoom);
+    const grad = ctx.createLinearGradient(0, 0, 0, Math.max(100, horizonScreenY));
+    grad.addColorStop(0, topCol);
+    grad.addColorStop(0.56, midCol);
+    grad.addColorStop(1, botCol);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, screenW, screenH);
+
+    // 10本抜いて空の段階が変わった瞬間の気持ちよい光彩フラッシュ
+    if (skyTransitionFlash > 0.01) {
+      ctx.fillStyle = `rgba(255, 240, 185, ${skyTransitionFlash * 0.22})`;
+      ctx.fillRect(0, 0, screenW, screenH);
+    }
+
+    ctx.save();
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    // 段階（昼→夕方→夕焼け→夜）に合わせて太陽が大きくはっきり移動
+    const sunX = 250 + progress * 740;
+    const sunY = 100 + Math.pow(progress, 1.45) * 395;
+    if (!isFinale || skyBlend < 0.95) {
+      const sunAlpha = skyStage === 3 ? clamp(1 - skyBlend, 0, 1) : 1;
+      ctx.save();
+      ctx.globalAlpha = sunAlpha;
+      const sunRadius = skyStage === 2 ? 44 : skyStage === 1 ? 39 : 34;
+      const sunGlow = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, sunRadius * 2.6);
+      sunGlow.addColorStop(0, skyStage >= 2 ? 'rgba(255,120,70,0.92)' : skyStage === 1 ? 'rgba(255,205,110,0.92)' : 'rgba(255,248,185,0.95)');
+      sunGlow.addColorStop(1, 'rgba(255,180,90,0)');
+      ctx.fillStyle = sunGlow;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, sunRadius * 2.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = skyStage >= 2 ? '#FF6B4A' : skyStage === 1 ? '#FFB347' : '#FFF3B0';
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, sunRadius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 夕焼け〜夜空の星々と三日月
+    const starAlpha = skyStage === 3 ? clamp(0.35 + skyBlend * 0.65, 0, 1)
+      : skyStage === 2 ? clamp(skyBlend * 0.65, 0, 0.65) : 0;
+    if (starAlpha > 0.01) {
+      ctx.save();
+      nightStars.forEach(st => {
+        const twinkle = 0.55 + 0.45 * Math.sin(gameTime * 3.5 + st.phase);
+        ctx.globalAlpha = starAlpha * twinkle;
+        ctx.fillStyle = '#FFF9D2';
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, st.size, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      // 夜空の明るい月
+      ctx.globalAlpha = starAlpha;
+      ctx.fillStyle = '#FFF3B0';
+      ctx.beginPath();
+      ctx.arc(990, 112, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = topCol;
+      ctx.beginPath();
+      ctx.arc(979, 106, 22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 流れる雲
+    const cloudTint = skyStage === 3 ? 'rgba(130, 145, 195, 0.35)'
+      : skyStage === 2 ? 'rgba(255, 168, 138, 0.82)'
+      : skyStage === 1 ? 'rgba(255, 232, 185, 0.88)'
+      : 'rgba(255, 255, 255, 0.92)';
+    ctx.fillStyle = cloudTint;
+    clouds.forEach(c => {
+      ctx.save();
+      ctx.translate(c.x, c.y);
+      ctx.scale(c.scale, c.scale);
+      ctx.beginPath();
+      ctx.arc(0, 0, 32, 0, Math.PI * 2);
+      ctx.arc(28, -10, 38, 0, Math.PI * 2);
+      ctx.arc(62, -2, 30, 0, Math.PI * 2);
+      ctx.arc(30, 10, 28, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    ctx.restore();
+
+    // 遠くの丘と運動場の地面
+    ctx.fillStyle = skyStage === 3 ? '#263832' : skyStage === 2 ? '#5D6E50' : skyStage === 1 ? '#70AC62' : '#7EC876';
+    ctx.beginPath();
+    ctx.ellipse(screenW * 0.25, horizonScreenY + 12, screenW * 0.38, 55 * viewScale, 0, Math.PI, 0);
+    ctx.ellipse(screenW * 0.76, horizonScreenY + 16, screenW * 0.42, 64 * viewScale, 0, Math.PI, 0);
+    ctx.fill();
+
+    ctx.fillStyle = groundCol;
+    ctx.fillRect(0, horizonScreenY, screenW, screenH - horizonScreenY + 10);
+
+    // 運動場の白線ライン
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.lineWidth = Math.max(2, 4 * viewScale * cameraZoom);
+    const lineY = viewOffsetY + viewScale * (PIVOT_Y + (GROUND_Y + 6 - PIVOT_Y) * cameraZoom);
+    ctx.beginPath();
+    ctx.moveTo(0, lineY);
+    ctx.lineTo(screenW, lineY);
+    ctx.stroke();
+  }
+
+  function drawFlagsAndDecorations() {
+    const isEvening = skyStage >= 2;
+
+    for (let rope = 0; rope < 2; rope++) {
+      const x1 = 72;
+      const y1 = rope === 0 ? 74 : 134;
+      const x2 = WORLD_W - 24;
+      const y2 = rope === 0 ? 94 : 118;
+      const sag = rope === 0 ? 68 : 55;
+
+      ctx.strokeStyle = 'rgba(90, 75, 65, 0.65)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.quadraticCurveTo((x1 + x2) * 0.5, (y1 + y2) * 0.5 + sag, x2, y2);
+      ctx.stroke();
+
+      buntingFlags.filter(f => f.rope === rope).forEach(f => {
+        const t = f.t;
+        const cx = (1 - t) * (1 - t) * x1 + 2 * (1 - t) * t * ((x1 + x2) * 0.5) + t * t * x2;
+        const cy = (1 - t) * (1 - t) * y1 + 2 * (1 - t) * t * ((y1 + y2) * 0.5 + sag) + t * t * y2;
+        const flutter = Math.sin(gameTime * 5.2 + f.phase) * 0.24;
+
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(flutter);
+        ctx.fillStyle = f.color;
+
+        if (f.shape === 0) {
+          ctx.beginPath();
+          ctx.moveTo(-14, 0);
+          ctx.lineTo(14, 0);
+          ctx.lineTo(2, 30);
+          ctx.closePath();
+          ctx.fill();
+        } else if (f.shape === 1) {
+          ctx.fillRect(-13, 0, 26, 22);
+          ctx.fillStyle = f.accent;
+          ctx.beginPath();
+          ctx.arc(0, 11, 5.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(-13, 0);
+          ctx.lineTo(13, 0);
+          ctx.lineTo(13, 25);
+          ctx.lineTo(0, 18);
+          ctx.lineTo(-13, 25);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+      });
+    }
+
+    decorations.forEach(d => {
+      if (d.type === 'balloon') {
+        const swayX = Math.sin(gameTime * 2.4 + d.phase) * 9;
+        const bobY = Math.cos(gameTime * 3.1 + d.phase) * 5;
+        const bx = d.x + swayX;
+        const by = d.y + bobY;
+
+        ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(d.x, GROUND_Y - 12);
+        ctx.quadraticCurveTo(d.x + swayX * 0.4, (d.y + GROUND_Y) * 0.5, bx, by + 18);
+        ctx.stroke();
+
+        ctx.fillStyle = d.color;
+        ctx.beginPath();
+        ctx.ellipse(bx, by, 16, 20, swayX * 0.02, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.45)';
+        ctx.beginPath();
+        ctx.ellipse(bx - 5, by - 6, 4, 6, -0.3, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const sway = Math.sin(gameTime * 2.8 + d.phase) * 0.14;
+        ctx.save();
+        ctx.translate(d.x, d.y);
+        ctx.rotate(sway);
+        if (isEvening) {
+          const glow = ctx.createRadialGradient(0, 14, 4, 0, 14, 36);
+          glow.addColorStop(0, 'rgba(255, 215, 110, 0.78)');
+          glow.addColorStop(1, 'rgba(255, 180, 70, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(0, 14, 36, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = isEvening ? '#FF9F43' : '#FF6B6B';
+        ctx.beginPath();
+        ctx.ellipse(0, 14, 13, 16, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FFF3B0';
+        ctx.fillRect(-12, 11, 24, 6);
+        ctx.fillStyle = '#3D3D3D';
+        ctx.fillRect(-7, -3, 14, 4);
+        ctx.fillRect(-6, 28, 12, 3);
+        ctx.restore();
+      }
+    });
+  }
+
+  function drawAudience() {
+    const excitement = clamp((activeAudienceCount - INITIAL_AUDIENCE) / (MAX_AUDIENCE - INITIAL_AUDIENCE), 0, 1);
+    const cheerAmp = isFinale ? 14 : 3.5 + excitement * 7.5 + sound.crowdBoost * 6;
+
+    [175, 1045].forEach(tx => {
+      ctx.save();
+      ctx.translate(tx, GROUND_Y - 12);
+      ctx.strokeStyle = '#C8D6E5';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(-68, 0); ctx.lineTo(-68, -78);
+      ctx.moveTo(68, 0); ctx.lineTo(68, -78);
+      ctx.stroke();
+      for (let s = 0; s < 8; s++) {
+        ctx.fillStyle = s % 2 === 0 ? '#FF6B6B' : '#FFFFFF';
+        ctx.fillRect(-68 + s * 17, -76, 17, 26);
+      }
+      ctx.fillStyle = '#F7F9FC';
+      ctx.beginPath();
+      ctx.moveTo(-76, -76);
+      ctx.lineTo(0, -112);
+      ctx.lineTo(76, -76);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    });
+
+    for (let row = 1; row >= 0; row--) {
+      audienceMembers.forEach(m => {
+        if (m.row !== row || m.appearAnim <= 0.01) return;
+        const bounce = Math.abs(Math.sin(gameTime * m.speed + m.phase)) * cheerAmp;
+        const wave = Math.sin(gameTime * (m.speed * 1.4) + m.phase);
+        const popScale = m.scale * (0.4 + 0.6 * m.appearAnim);
+
+        ctx.save();
+        ctx.translate(m.x, m.baseY - bounce);
+        ctx.scale(popScale, popScale);
+
+        ctx.fillStyle = m.shirt;
+        drawRoundedRect(-13, -26, 26, 26, 8);
+        ctx.fill();
+
+        ctx.strokeStyle = '#FAD3B2';
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-12, -18);
+        ctx.lineTo(-20, -30 + wave * 8);
+        ctx.moveTo(12, -18);
+        ctx.lineTo(20, -30 - wave * 8);
+        ctx.stroke();
+
+        ctx.fillStyle = '#FAD3B2';
+        ctx.beginPath();
+        ctx.arc(0, -38, 12, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = m.hasCap ? m.capColor : m.hair;
+        ctx.beginPath();
+        ctx.arc(0, -40, 12.2, Math.PI, 0);
+        ctx.fill();
+        if (m.hasCap) {
+          ctx.fillRect(-12, -42, 26, 4);
+        }
+
+        ctx.fillStyle = '#2D3436';
+        ctx.beginPath();
+        ctx.arc(-4, -37, 1.6, 0, Math.PI * 2);
+        ctx.arc(4, -37, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+      });
+    }
+  }
+
+  function drawSingleBlock(x, y, colorIndex, highlight = 0, angle = 0, scaleX = 1, scaleY = 1) {
+    const pal = BLOCK_PALETTE[colorIndex % BLOCK_PALETTE.length];
+    ctx.save();
+    ctx.translate(x, y);
+    if (angle !== 0) ctx.rotate(angle);
+    if (scaleX !== 1 || scaleY !== 1) ctx.scale(scaleX, scaleY);
+
+    const hw = BLOCK_W * 0.5;
+    const hh = BLOCK_H * 0.5;
+
+    ctx.fillStyle = pal.main;
+    drawRoundedRect(-hw, -hh, BLOCK_W, BLOCK_H, 4.5);
+    ctx.fill();
+
+    ctx.fillStyle = pal.light;
+    drawRoundedRect(-hw + 2, -hh + 1.5, BLOCK_W - 4, 4.2, 2);
+    ctx.fill();
+
+    ctx.fillStyle = pal.dark;
+    drawRoundedRect(-hw + 1, hh - 3.8, BLOCK_W - 2, 3.8, 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
+    if (pal.pattern === 'dots') {
+      for (let i = -2; i <= 2; i++) {
+        ctx.beginPath();
+        ctx.arc(i * 20, 0, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (pal.pattern === 'stripes') {
+      for (let i = -2; i <= 2; i++) {
+        ctx.fillRect(i * 20 - 3, -hh + 3, 6, BLOCK_H - 6);
+      }
+    } else {
+      for (let i = -1; i <= 1; i++) {
+        drawStarShape(i * 28, 0, 5, 4.5, 2.2);
+        ctx.fill();
+      }
+    }
+
+    ctx.strokeStyle = highlight > 0.05 ? `rgba(255, 255, 210, ${0.55 + highlight * 0.45})` : 'rgba(60, 40, 30, 0.24)';
+    ctx.lineWidth = highlight > 0.05 ? 3.2 : 1.2;
+    drawRoundedRect(-hw, -hh, BLOCK_W, BLOCK_H, 4.5);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  // プレイヤーの足元に輝く光る輪（背面と前面に分けて立体的に足を囲む）
+  function drawPlayerFootRingBack(cx, cy) {
+    const pulse = 1 + Math.sin(gameTime * 4.5) * 0.07;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(pulse, pulse);
+
+    // 柔らかい黄金のオーラ面
+    const aura = ctx.createRadialGradient(0, 0, 12, 0, 0, 82);
+    aura.addColorStop(0, 'rgba(255, 238, 120, 0.55)');
+    aura.addColorStop(0.65, 'rgba(255, 200, 70, 0.28)');
+    aura.addColorStop(1, 'rgba(255, 190, 50, 0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 84, 24, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 背面の半円リング
+    ctx.strokeStyle = 'rgba(255, 245, 165, 0.88)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 62, 16, 0, Math.PI, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawPlayerFootRingFront(cx, cy) {
+    const pulse = 1 + Math.sin(gameTime * 4.5) * 0.07;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(pulse, pulse);
+
+    // 前面の鮮やかな二重光輪（足元をくっきり包む）
+    ctx.strokeStyle = '#FFE66D';
+    ctx.lineWidth = 5.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 62, 16, 0, 0, Math.PI);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 48, 11.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // リング上をくるくる回る小さな光の粒
+    for (let i = 0; i < 4; i++) {
+      const ang = gameTime * 2.4 + (i * Math.PI * 0.5);
+      const sx = Math.cos(ang) * 62;
+      const sy = Math.sin(ang) * 16;
+      if (sy >= -2) {
+        ctx.fillStyle = '#FFF9D2';
+        drawStarShape(sx, sy, 4, 5.5, 2.2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  // 抜ける積み木（ライバルの台）に順番に薄く光る輪を表示し、どこを横ドラッグすればよいか絵で示す
+  function drawPullableHintRings() {
+    if (isFinale) return;
+
+    const activeRivals = [towers[1], towers[2]].filter(t => t.sitTimer <= 0 && t.blocks.length > 0);
+    if (activeRivals.length === 0) return;
+
+    // 2つのライバル台を交互・上から下へ順番に光る輪が巡回する
+    activeRivals.forEach((tower, rIdx) => {
+      const len = tower.blocks.length;
+      if (len === 0) return;
+
+      // 各台で順番にハイライトされる段インデックス（ゆっくり下へ巡回）
+      const seqIdx = (len - 1) - ((hintStep + rIdx * 3) % len);
+      const isGrabbingThisTower = drag.active && drag.towerIndex === tower.index;
+      const targetIdx = isGrabbingThisTower ? drag.blockIndex : clamp(seqIdx, 0, len - 1);
+      const block = tower.blocks[targetIdx];
+      if (!block) return;
+
+      const heightRatio = (targetIdx + 1) / Math.max(1, len);
+      const swayX = Math.sin(tower.wobblePhase + targetIdx * 0.18) * tower.wobble * 14 * heightRatio;
+      const bx = tower.x + block.offsetX + swayX;
+      const by = GROUND_Y - PODIUM_BASE_H - (targetIdx + 0.5) * BLOCK_H + tower.bounceY * heightRatio;
+
+      const phase = (hintRingTimer / 0.72);
+      const breath = Math.sin(phase * Math.PI);
+      const alpha = isGrabbingThisTower ? 0.85 : (0.24 + breath * 0.36);
+      const expandX = isGrabbingThisTower ? 8 : breath * 10;
+
+      ctx.save();
+      ctx.translate(bx, by);
+
+      // 積み木を優しく囲む薄く光る楕円リング
+      ctx.strokeStyle = `rgba(255, 250, 190, ${alpha})`;
+      ctx.lineWidth = isGrabbingThisTower ? 4 : 3.2;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, BLOCK_W * 0.58 + expandX, BLOCK_H * 0.82 + breath * 3, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 内側の淡い発光
+      ctx.fillStyle = `rgba(255, 248, 180, ${alpha * 0.28})`;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, BLOCK_W * 0.54 + expandX * 0.5, BLOCK_H * 0.65, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 左右に小さく開く「横へ抜けるよ」の三角シェブロン絵（文字なし）
+      const arrowShift = 4 + breath * 7;
+      ctx.fillStyle = `rgba(255, 250, 195, ${alpha * 1.1})`;
+      // 左向き三角
+      ctx.beginPath();
+      ctx.moveTo(-BLOCK_W * 0.58 - arrowShift - 9, 0);
+      ctx.lineTo(-BLOCK_W * 0.58 - arrowShift, -6);
+      ctx.lineTo(-BLOCK_W * 0.58 - arrowShift, 6);
+      ctx.closePath();
+      ctx.fill();
+      // 右向き三角
+      ctx.beginPath();
+      ctx.moveTo(BLOCK_W * 0.58 + arrowShift + 9, 0);
+      ctx.lineTo(BLOCK_W * 0.58 + arrowShift, -6);
+      ctx.lineTo(BLOCK_W * 0.58 + arrowShift, 6);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.restore();
+    });
+  }
+
+  function drawTowersAndChildren() {
+    // 1位との高さ比較ライン
+    const leaderTower = towers[medal.holderIndex];
+    const leaderNeck = getChildNeckPos(leaderTower);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 230, 110, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 8]);
+    ctx.beginPath();
+    ctx.moveTo(180, leaderNeck.y);
+    ctx.lineTo(1060, leaderNeck.y);
+    ctx.stroke();
+    ctx.restore();
+
+    towers.forEach((tower, tIdx) => {
+      // 台の影
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.15)';
+      ctx.beginPath();
+      ctx.ellipse(tower.x, GROUND_Y + 6, PODIUM_BASE_W * (tower.isPlayer ? 0.62 : 0.54), 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // プレイヤー台座周辺の暖かい背面グロー
+      if (tower.isPlayer) {
+        const baseGlow = ctx.createRadialGradient(tower.x, GROUND_Y - 14, 15, tower.x, GROUND_Y - 14, 115);
+        baseGlow.addColorStop(0, 'rgba(255, 235, 115, 0.5)');
+        baseGlow.addColorStop(1, 'rgba(255, 235, 115, 0)');
+        ctx.fillStyle = baseGlow;
+        ctx.beginPath();
+        ctx.arc(tower.x, GROUND_Y - 14, 115, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 表彰台ベース
+      const pW = tower.isPlayer ? PODIUM_BASE_W + 14 : PODIUM_BASE_W;
+      const bx = tower.x - pW * 0.5;
+      const by = GROUND_Y - PODIUM_BASE_H;
+      ctx.fillStyle = tower.isPlayer ? '#FFF9E6' : '#F4F6F9';
+      drawRoundedRect(bx, by, pW, PODIUM_BASE_H, 6);
+      ctx.fill();
+      ctx.strokeStyle = tower.isPlayer ? '#FFB142' : '#CBD5E1';
+      ctx.lineWidth = tower.isPlayer ? 4 : 2;
+      ctx.stroke();
+
+      ctx.fillStyle = tower.headband;
+      drawRoundedRect(bx - 4, by - 4, pW + 8, 8, 4);
+      ctx.fill();
+
+      ctx.fillStyle = tower.headband;
+      if (tower.emblem === 'star') {
+        drawStarShape(tower.x, by + 18, 5, 13, 6);
+        ctx.fill();
+      } else if (tower.emblem === 'circle') {
+        ctx.beginPath();
+        ctx.arc(tower.x, by + 18, 9, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(tower.x, by + 8);
+        ctx.lineTo(tower.x + 10, by + 18);
+        ctx.lineTo(tower.x, by + 28);
+        ctx.lineTo(tower.x - 10, by + 18);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // 積み木の山を描画
+      const count = tower.blocks.length;
+      for (let i = 0; i < count; i++) {
+        const b = tower.blocks[i];
+        const heightRatio = (i + 1) / Math.max(1, count);
+        const swayX = Math.sin(tower.wobblePhase + i * 0.18) * tower.wobble * 14 * heightRatio;
+        const blockX = tower.x + b.offsetX + swayX;
+        const blockY = GROUND_Y - PODIUM_BASE_H - (i + 0.5) * BLOCK_H + tower.bounceY * heightRatio;
+        const tilt = Math.sin(tower.wobblePhase) * tower.wobble * 0.04 * heightRatio;
+        const popSX = 1 + Math.sin(b.landPop * Math.PI) * 0.18;
+        const popSY = 1 + Math.sin(b.landPop * Math.PI) * 0.14;
+        drawSingleBlock(blockX, blockY, b.colorIndex, b.highlight, tilt, popSX, popSY);
+      }
+
+      // 自分の台に新しい積み木が積まれた瞬間の光輪エフェクト
+      if (tower.stackGlow > 0.01) {
+        const topY = getTowerTopY(tower);
+        ctx.save();
+        ctx.strokeStyle = `rgba(255, 245, 150, ${tower.stackGlow * 0.85})`;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.ellipse(tower.x, topY + 6, BLOCK_W * (0.55 + (1 - tower.stackGlow) * 0.35), 14, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      const topY = getTowerTopY(tower);
+      const childSwayX = Math.sin(tower.wobblePhase) * tower.wobble * 16;
+
+      // プレイヤーの足元に光る輪（背面側）
+      if (tower.isPlayer) {
+        drawPlayerFootRingBack(tower.x + childSwayX, topY - 1);
+      }
+
+      // 台の上に立つ子どもを描画（プレイヤーは1.3倍スケール！）
+      drawChildOnTower(tower, medal.holderIndex === tIdx && !medal.flying);
+
+      // プレイヤーの足元に光る輪（前面側：足を立体的に包む）
+      if (tower.isPlayer) {
+        drawPlayerFootRingFront(tower.x + childSwayX, topY - 1);
+      }
+    });
+
+    // 抜ける積み木に順番に表示される薄く光る輪
+    drawPullableHintRings();
+
+    // 抜けた瞬間の「スポッ！」残像ショックリング
+    pullGhosts.forEach(pg => {
+      const ratio = 1 - pg.life / pg.maxLife;
+      ctx.save();
+      ctx.globalAlpha = 1 - ratio;
+      ctx.strokeStyle = pg.color;
+      ctx.lineWidth = 4 * (1 - ratio * 0.5);
+      drawRoundedRect(
+        pg.x - (BLOCK_W * 0.5 + ratio * 24),
+        pg.y - (BLOCK_H * 0.5 + ratio * 10),
+        BLOCK_W + ratio * 48,
+        BLOCK_H + ratio * 20,
+        8
+      );
+      ctx.stroke();
+      ctx.restore();
+    });
+  }
+
+  function drawChildOnTower(tower, hasMedal) {
+    const topY = getTowerTopY(tower);
+    const sc = tower.childScale || 1.0; // プレイヤーは 1.3倍！
+    const swayX = Math.sin(tower.wobblePhase) * tower.wobble * 16;
+    const isSitting = tower.sitTimer > 0;
+    const isWobbling = tower.wobble > 0.35 && !isSitting;
+    const breathY = Math.sin(gameTime * 3.2 + tower.index) * 1.8;
+
+    let bodyTilt = Math.sin(tower.wobblePhase) * tower.wobble * 0.18;
+    if (!isSitting && !isWobbling && tower.poseType === 1) {
+      bodyTilt += Math.sin(tower.poseAnim) * 0.09;
+    }
+
+    ctx.save();
+    ctx.translate(tower.x + swayX, topY + (isSitting ? 4 * sc : 0));
+    ctx.scale(sc, sc); // 足元（topY）を基準に1.3倍に拡大されるため台から浮いたりめり込んだりしない
+    ctx.rotate(bodyTilt);
+
+    if (isSitting) {
+      ctx.strokeStyle = '#FAD3B2';
+      ctx.lineWidth = 8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-8, -6); ctx.lineTo(-24, -2);
+      ctx.moveTo(8, -6); ctx.lineTo(24, -2);
+      ctx.stroke();
+
+      ctx.fillStyle = tower.headband;
+      ctx.beginPath();
+      ctx.ellipse(-26, -3, 7, 5, -0.2, 0, Math.PI * 2);
+      ctx.ellipse(26, -3, 7, 5, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#2C3A47';
+      drawRoundedRect(-16, -15, 32, 13, 6);
+      ctx.fill();
+
+      ctx.fillStyle = '#FFFFFF';
+      drawRoundedRect(-15, -36, 30, 24, 8);
+      ctx.fill();
+
+      ctx.strokeStyle = '#FAD3B2';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(-14, -30); ctx.lineTo(-28, -42 + Math.sin(gameTime * 14) * 4);
+      ctx.moveTo(14, -30); ctx.lineTo(28, -42 - Math.sin(gameTime * 14) * 4);
+      ctx.stroke();
+    } else {
+      const legLift = tower.poseType === 3 ? Math.max(0, Math.sin(tower.poseAnim)) * 6 : 0;
+      ctx.strokeStyle = '#FAD3B2';
+      ctx.lineWidth = 8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-8, -22); ctx.lineTo(-9, -4);
+      ctx.moveTo(8, -22); ctx.lineTo(9 + legLift * 0.4, -4 - legLift);
+      ctx.stroke();
+
+      ctx.fillStyle = tower.headband;
+      ctx.beginPath();
+      ctx.ellipse(-10, -3, 7.5, 4.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(10 + legLift * 0.4, -3 - legLift, 7.5, 4.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#2C3A47';
+      drawRoundedRect(-15, -33, 30, 14, 5);
+      ctx.fill();
+
+      ctx.fillStyle = '#FFFFFF';
+      drawRoundedRect(-16, -58 + breathY, 32, 28, 8);
+      ctx.fill();
+      ctx.strokeStyle = '#E2E8F0';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.strokeStyle = tower.headband;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(0, -56 + breathY, 7, 0.2, Math.PI - 0.2);
+      ctx.stroke();
+
+      if (tower.isPlayer) {
+        ctx.fillStyle = '#FFB142';
+        drawStarShape(0, -44 + breathY, 5, 7, 3.2);
+        ctx.fill();
+      }
+
+      ctx.strokeStyle = '#FAD3B2';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      if (isWobbling) {
+        const flap = Math.sin(gameTime * 22) * 14;
+        ctx.moveTo(-15, -52 + breathY); ctx.lineTo(-34, -56 + flap);
+        ctx.moveTo(15, -52 + breathY); ctx.lineTo(34, -56 - flap);
+      } else if (hasMedal || (isFinale && medal.holderIndex === tower.index)) {
+        const cheer = Math.sin(gameTime * 7) * 5;
+        ctx.moveTo(-15, -52 + breathY); ctx.lineTo(-27, -72 + cheer);
+        ctx.moveTo(15, -52 + breathY); ctx.lineTo(27, -72 - cheer);
+      } else if (tower.poseType === 2 || (tower.isPlayer && gameTime < 3.5)) {
+        const wave = Math.sin(gameTime * 10) * 8;
+        ctx.moveTo(-15, -52 + breathY); ctx.lineTo(-23, -36);
+        ctx.moveTo(15, -52 + breathY); ctx.lineTo(28, -70 + wave);
+      } else {
+        const idleSwing = Math.sin(gameTime * 2.5 + tower.index) * 3;
+        ctx.moveTo(-15, -52 + breathY); ctx.lineTo(-22, -35 + idleSwing);
+        ctx.moveTo(15, -52 + breathY); ctx.lineTo(22, -35 - idleSwing);
+      }
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(-16, -52 + breathY, 5.5, 0, Math.PI * 2);
+      ctx.arc(16, -52 + breathY, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const headY = isSitting ? -52 : -74 + breathY;
+    ctx.fillStyle = '#FAD3B2';
+    ctx.beginPath();
+    ctx.arc(0, headY, 18, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = tower.index === 0 ? '#3D2B1F' : tower.index === 1 ? '#2C221E' : '#5C4033';
+    ctx.beginPath();
+    ctx.arc(0, headY - 3, 18.5, Math.PI * 0.95, Math.PI * 2.05);
+    ctx.fill();
+
+    ctx.fillStyle = tower.headband;
+    ctx.fillRect(-18, headY - 10, 36, 5.5);
+    const ribbonFlutter = Math.sin(gameTime * 8 + tower.index) * 3;
+    ctx.beginPath();
+    ctx.moveTo(17, headY - 8);
+    ctx.lineTo(27, headY - 13 + ribbonFlutter);
+    ctx.lineTo(25, headY - 6 + ribbonFlutter);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 118, 117, 0.55)';
+    ctx.beginPath();
+    ctx.ellipse(-10, headY + 4, 3.8, 2.4, 0, 0, Math.PI * 2);
+    ctx.ellipse(10, headY + 4, 3.8, 2.4, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#2D3436';
+    ctx.fillStyle = '#2D3436';
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+
+    if (isSitting) {
+      ctx.beginPath();
+      ctx.arc(-6.5, headY + 0.5, 4, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(6.5, headY + 0.5, 4, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
+
+      ctx.fillStyle = '#FF6B6B';
+      ctx.beginPath();
+      ctx.arc(0, headY + 6, 5.5, 0, Math.PI);
+      ctx.fill();
+    } else if (isWobbling) {
+      ctx.beginPath();
+      ctx.arc(-6.5, headY - 1, 2.6, 0, Math.PI * 2);
+      ctx.arc(6.5, headY - 1, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0, headY + 7, 3.5, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#74B9FF';
+      ctx.beginPath();
+      ctx.moveTo(22, headY - 14);
+      ctx.quadraticCurveTo(26, headY - 6, 22, headY - 4);
+      ctx.quadraticCurveTo(18, headY - 6, 22, headY - 14);
+      ctx.fill();
+    } else {
+      if (tower.isBlinking || hasMedal) {
+        ctx.beginPath();
+        ctx.arc(-6.5, headY, 3.5, Math.PI * 1.15, Math.PI * 1.85);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(6.5, headY, 3.5, Math.PI * 1.15, Math.PI * 1.85);
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.arc(-6.5, headY - 1, 2.5, 0, Math.PI * 2);
+        ctx.arc(6.5, headY - 1, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(-7.3, headY - 2, 0.9, 0, Math.PI * 2);
+        ctx.arc(5.7, headY - 2, 0.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.beginPath();
+      if (hasMedal) {
+        ctx.fillStyle = '#FF6B6B';
+        ctx.arc(0, headY + 5.5, 5, 0, Math.PI);
+        ctx.fill();
+      } else {
+        ctx.arc(0, headY + 4.5, 4, 0.15 * Math.PI, 0.85 * Math.PI);
+        ctx.stroke();
+      }
+    }
+
+    // プレイヤー頭上の輝くスターマーカー
+    if (tower.isPlayer) {
+      const bob = Math.sin(gameTime * 4) * 3.5;
+      ctx.fillStyle = '#FFE66D';
+      ctx.strokeStyle = '#FF9F43';
+      ctx.lineWidth = 1.8;
+      drawStarShape(0, headY - 31 + bob, 5, 9, 4.2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  // 金メダル描画（首掛け用と左端の細い帯に大きく並べる記録用）
+  function drawGoldMedalIcon(x, y, scale = 1, withNeckRibbon = true) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+
+    if (withNeckRibbon) {
+      ctx.strokeStyle = '#FF4757';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(-11, -14);
+      ctx.lineTo(0, 3);
+      ctx.lineTo(11, -14);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-11, -14);
+      ctx.lineTo(0, 3);
+      ctx.lineTo(11, -14);
+      ctx.stroke();
+    } else {
+      // 記録帯用：華やかな紅白ミニリボン
+      ctx.fillStyle = '#FF4757';
+      ctx.beginPath();
+      ctx.moveTo(-11, -12);
+      ctx.lineTo(-2, -12);
+      ctx.lineTo(0, 0);
+      ctx.lineTo(-7, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#FF6B81';
+      ctx.beginPath();
+      ctx.moveTo(11, -12);
+      ctx.lineTo(2, -12);
+      ctx.lineTo(0, 0);
+      ctx.lineTo(7, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(-2.5, -12, 5, 11);
+    }
+
+    const glowR = 22 + Math.sin(medal.sparklePhase) * 3;
+    const glow = ctx.createRadialGradient(0, 10, 4, 0, 10, glowR);
+    glow.addColorStop(0, 'rgba(255, 232, 90, 0.8)');
+    glow.addColorStop(1, 'rgba(255, 215, 0, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 10, glowR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 金メダル外縁（大きくて見やすい直径32px級）
+    ctx.fillStyle = '#E67E22';
+    ctx.beginPath();
+    ctx.arc(0, 10, 16, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#FFD700';
+    ctx.beginPath();
+    ctx.arc(0, 10, 13.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // キラリと光るハイライト弧
+    ctx.strokeStyle = '#FFF9D6';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 10, 10.2, -Math.PI * 0.85, -Math.PI * 0.25);
+    ctx.stroke();
+
+    // 中央の星刻印
+    ctx.fillStyle = '#FFFDF0';
+    drawStarShape(0, 10, 5, 7.8, 3.6);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // 飛んでいる積み木の軌道リボン＆本体描画（抜けた積み木が自分の台へ飛んで積み上がる動きをはっきり見せる）
+  function drawFlyingBlocks() {
+    flyingBlocks.forEach(fb => {
+      const t = clamp(fb.progress, 0, 1);
+      const ease = 1 - Math.pow(1 - t, 2.4);
+      const arc = Math.sin(t * Math.PI) * fb.arcHeight;
+      const cx = lerp(fb.startX, fb.destX, ease);
+      const cy = lerp(fb.startY, fb.destY, ease) - arc;
+
+      // 飛翔の軌跡（光るアーク帯と残像）
+      if (fb.trail.length > 1) {
+        ctx.save();
+        for (let i = 1; i < fb.trail.length; i++) {
+          const p0 = fb.trail[i - 1];
+          const p1 = fb.trail[i];
+          const ratio = i / fb.trail.length;
+          ctx.strokeStyle = `rgba(255, 244, 160, ${ratio * 0.72})`;
+          ctx.lineWidth = 6 + ratio * 14;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // 着地予定位置（自分の台のてっぺん）に薄く光る受け皿ガイドを表示
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 238, 130, ${0.3 + t * 0.5})`;
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([6, 4]);
+      drawRoundedRect(fb.destX - BLOCK_W * 0.5, fb.destY - BLOCK_H * 0.5, BLOCK_W, BLOCK_H, 4.5);
+      ctx.stroke();
+      ctx.restore();
+
+      // 空中で少し大きく（最大1.24倍）見せ、存在感たっぷりに自分の台へ飛ぶ
+      const flyScale = 1 + Math.sin(t * Math.PI) * 0.24;
+      const flyTilt = Math.sin(t * Math.PI * 2) * 0.16;
+      drawSingleBlock(cx, cy, fb.block.colorIndex, 1, flyTilt, flyScale, flyScale);
+    });
+  }
+
+  // 放置時に優しく出るノンバーバル指ドラッグガイド
+  function drawFingerTutorial() {
+    if (isFinale || drag.active || idleTime < 2.6) return;
+    const target = towers[1].blocks.length >= towers[2].blocks.length ? towers[1] : towers[2];
+    if (target.blocks.length === 0 || target.sitTimer > 0) return;
+
+    const midIdx = Math.floor(target.blocks.length * 0.5);
+    const by = GROUND_Y - PODIUM_BASE_H - (midIdx + 0.5) * BLOCK_H;
+    const cycle = (gameTime * 1.1) % 1;
+    const slideX = Math.sin(Math.min(1, cycle * 1.35) * Math.PI * 0.5) * 62;
+    const alpha = cycle < 0.15 ? cycle / 0.15 : cycle > 0.8 ? (1 - cycle) / 0.2 : 1;
+
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.92;
+
+    ctx.strokeStyle = '#FFF3B0';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(target.x, by);
+    ctx.lineTo(target.x - slideX, by);
+    ctx.stroke();
+
+    const fx = target.x - slideX;
+    const fy = by + 10;
+    ctx.translate(fx, fy);
+    ctx.rotate(-0.25);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = '#2D3436';
+    ctx.lineWidth = 2.5;
+    drawRoundedRect(-6, -10, 12, 22, 6);
+    ctx.fill();
+    ctx.stroke();
+    drawRoundedRect(-12, 4, 26, 22, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  // 固定UIレイヤー（細く明るい左端メダル記録帯・10本ごとの空段階プログレスバー・音ボタン・リプレイボタン：文字なし）
+  function drawUILayer() {
+    ctx.save();
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    // ---------------------------------------------------------
+    // 1. 画面左端：細く明るいリボン縦帯（画面を圧迫せず、大きな金メダル絵が1つずつ1列に並ぶ）
+    //    メダルの数に合わせて帯の高さもスマートに伸び、空きパネル感をゼロにする
+    // ---------------------------------------------------------
+    const ribbonX = 12;
+    const ribbonY = 18;
+    const ribbonW = 56;
+    const lastMedalY = medalHistory.length > 0
+      ? getMedalRibbonTargetY(medalHistory.length - 1, medalHistory.length)
+      : 98;
+    const ribbonH = clamp(lastMedalY + 34, 118, 760);
+
+    const ribGrad = ctx.createLinearGradient(ribbonX, ribbonY, ribbonX + ribbonW, ribbonY);
+    ribGrad.addColorStop(0, 'rgba(255, 252, 235, 0.88)');
+    ribGrad.addColorStop(1, 'rgba(255, 240, 195, 0.84)');
+    ctx.fillStyle = ribGrad;
+    drawRoundedRect(ribbonX, ribbonY, ribbonW, ribbonH, 28);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255, 195, 75, 0.92)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // 帯トップのプレイヤー顔アイコン（赤いハチマキの子＝自分のメダル記録だと直感で分かる）
+    const iconCX = ribbonX + ribbonW * 0.5;
+    const iconCY = ribbonY + 29;
+    ctx.fillStyle = '#FFE66D';
+    ctx.beginPath();
+    ctx.arc(iconCX, iconCY, 20, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#FAD3B2';
+    ctx.beginPath();
+    ctx.arc(iconCX, iconCY + 1, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#3D2B1F';
+    ctx.beginPath();
+    ctx.arc(iconCX, iconCY - 1.5, 14.5, Math.PI, 0);
+    ctx.fill();
+    ctx.fillStyle = '#FF4757';
+    ctx.fillRect(iconCX - 14, iconCY - 7, 28, 4.5);
+    ctx.fillStyle = '#2D3436';
+    ctx.beginPath();
+    ctx.arc(iconCX - 4.5, iconCY + 1, 1.8, 0, Math.PI * 2);
+    ctx.arc(iconCX + 4.5, iconCY + 1, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#2D3436';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(iconCX, iconCY + 4.5, 3.2, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
+
+    // 未獲得時は次の1個目の淡い金メダルシルエットだけを小さく1つ表示、獲得後は大きな金メダルが1つずつ並ぶ
+    if (medalHistory.length === 0) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(230, 160, 40, 0.45)';
+      ctx.fillStyle = 'rgba(255, 220, 100, 0.22)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(iconCX, 98, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      drawStarShape(iconCX, 98, 5, 7, 3.2);
+      ctx.fill();
+      ctx.restore();
+    } else {
+      medalHistory.forEach(mh => {
+        const mx = mh.curX !== undefined ? mh.curX : mh.targetX;
+        const my = mh.curY !== undefined ? mh.curY : mh.targetY;
+        // 細い帯幅いっぱいに映える大きな金メダル（scale 1.22）を1つずつ並べる
+        drawGoldMedalIcon(mx, my - 8, 1.22 * (mh.scalePop || 1), false);
+      });
+    }
+
+    // ---------------------------------------------------------
+    // 2. 画面上部中央：10本抜くごとに空が1段進むことが絵で分かる3区間（10×3＝30粒）ステージバー
+    //    昼の太陽 → 夕方の太陽 → 夕焼け → 花火アイコン
+    // ---------------------------------------------------------
+    const barX = 390;
+    const barY = 32;
+    const barW = 450;
+
+    ctx.fillStyle = 'rgba(255, 252, 240, 0.78)';
+    drawRoundedRect(barX - 24, barY - 16, barW + 48, 32, 16);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 200, 95, 0.85)';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // 3つの段階区間（各10本＝合計30本）
+    const segW = barW / 3;
+    const segColors = ['#4FC3F7', '#FFB74D', '#FF7043'];
+    const effectivePulls = isFinale ? TOTAL_PULLS_FINALE : Math.max(pulledCount, skyStage * PULLS_PER_STAGE);
+
+    for (let s = 0; s < 3; s++) {
+      const sx = barX + s * segW + 4;
+      const sw = segW - 8;
+      ctx.fillStyle = 'rgba(120, 135, 165, 0.22)';
+      drawRoundedRect(sx, barY - 6, sw, 12, 6);
+      ctx.fill();
+
+      const segFill = clamp((effectivePulls - s * PULLS_PER_STAGE) / PULLS_PER_STAGE, 0, 1);
+      if (segFill > 0) {
+        ctx.fillStyle = segColors[s];
+        drawRoundedRect(sx, barY - 6, sw * segFill, 12, 6);
+        ctx.fill();
+      }
+
+      // 1本ごとの小さな目盛りドット（10粒で1段進む手応えが視覚的に分かる）
+      for (let d = 0; d < 10; d++) {
+        const dx = sx + (d + 0.5) * (sw / 10);
+        const filled = effectivePulls > s * 10 + d;
+        ctx.fillStyle = filled ? '#FFFDF2' : 'rgba(90, 105, 135, 0.28)';
+        ctx.beginPath();
+        ctx.arc(dx, barY, filled ? 2.4 : 1.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 区切りアイコン（0:昼お日様、10:夕方お日様、20:夕焼け半日、30:花火）
+    const milestoneColors = ['#FFD600', '#FF9800', '#FF5252', '#7C4DFF'];
+    for (let m = 0; m <= 3; m++) {
+      const mx = barX + m * segW;
+      const reached = effectivePulls >= m * PULLS_PER_STAGE || skyStage >= m;
+      ctx.fillStyle = reached ? milestoneColors[m] : '#CBD5E1';
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(mx, barY, m === 3 ? 11 : 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      if (m === 3) {
+        // 花火アイコン
+        ctx.strokeStyle = '#FFF59D';
+        ctx.lineWidth = 1.6;
+        for (let a = 0; a < 6; a++) {
+          const ang = (Math.PI * 2 * a) / 6;
+          ctx.beginPath();
+          ctx.moveTo(mx + Math.cos(ang) * 2, barY + Math.sin(ang) * 2);
+          ctx.lineTo(mx + Math.cos(ang) * 6.5, barY + Math.sin(ang) * 6.5);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // ---------------------------------------------------------
+    // 3. 右上：サウンドON/OFFスピーカーアイコンボタン
+    // ---------------------------------------------------------
+    ctx.fillStyle = 'rgba(255, 252, 240, 0.82)';
+    ctx.strokeStyle = 'rgba(255, 200, 95, 0.85)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(1146, 46, 26, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#34495E';
+    ctx.beginPath();
+    ctx.moveTo(1134, 41);
+    ctx.lineTo(1141, 41);
+    ctx.lineTo(1149, 34);
+    ctx.lineTo(1149, 58);
+    ctx.lineTo(1141, 51);
+    ctx.lineTo(1134, 51);
+    ctx.closePath();
+    ctx.fill();
+
+    if (sound.muted) {
+      ctx.strokeStyle = '#FF4757';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(1153, 39); ctx.lineTo(1163, 53);
+      ctx.moveTo(1163, 39); ctx.lineTo(1153, 53);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#34495E';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(1150, 46, 7, -0.6, 0.6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(1150, 46, 12, -0.6, 0.6);
+      ctx.stroke();
+    }
+
+    // ---------------------------------------------------------
+    // 4. フィナーレ時のもう一回あそぶ丸アイコンボタン（文字なし回転矢印）
+    // ---------------------------------------------------------
+    if (isFinale && finaleTimer > 2.0) {
+      const pop = clamp((finaleTimer - 2.0) * 3, 0, 1);
+      const pulse = 1 + Math.sin(gameTime * 5) * 0.05;
+      ctx.save();
+      ctx.translate(1120, 720);
+      ctx.scale(pop * pulse, pop * pulse);
+
+      ctx.fillStyle = '#FF9F43';
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, 0, 44, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(0, 0, 19, 0.4, Math.PI * 1.85);
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.moveTo(12, -23);
+      ctx.lineTo(26, -15);
+      ctx.lineTo(11, -8);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function render() {
+    const screenW = canvas.width / dpr;
+    const screenH = canvas.height / dpr;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    // 空（10本ごとに昼→夕方→夕焼け→夜空へ変化）と地面
+    drawSkyAndGround(screenW, screenH);
+
+    // ワールド座標レイヤー
+    ctx.save();
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+    ctx.translate(PIVOT_X, PIVOT_Y);
+    ctx.scale(cameraZoom, cameraZoom);
+    ctx.translate(-PIVOT_X, -PIVOT_Y);
+
+    // 花火の描画
+    fireworks.forEach(fw => {
+      if (fw.phase === 'rocket') {
+        ctx.fillStyle = '#FFF3B0';
+        ctx.beginPath();
+        ctx.arc(fw.x, fw.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        fw.sparks.forEach(sp => {
+          ctx.save();
+          ctx.globalAlpha = clamp(sp.life / sp.maxLife, 0, 1);
+          ctx.fillStyle = sp.color;
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, sp.size, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        });
+      }
+    });
+
+    // 万国旗28枚＋飾り風船・提灯10個
+    drawFlagsAndDecorations();
+
+    // 観客（最大38人）
+    drawAudience();
+
+    // 床の奥側（表彰台のすぐ後ろ〜横）に散らばった積み木を先に描画して立体感を出す
+    fallenBlocks.forEach(fb => {
+      if (fb.groundY <= GROUND_Y + 24) {
+        drawSingleBlock(fb.x, fb.y, fb.colorIndex, 0, fb.angle);
+      }
+    });
+
+    // 表彰台3つ＋積み木の山＋子どもたち（プレイヤー1.3倍＆足元光輪＆抜ける積み木の光輪）
+    drawTowersAndChildren();
+
+    // 床の手前側に散らばって残っている積み木（式の進行とともに賑やかに積もる）
+    fallenBlocks.forEach(fb => {
+      if (fb.groundY > GROUND_Y + 24) {
+        drawSingleBlock(fb.x, fb.y, fb.colorIndex, 0, fb.angle);
+      }
+    });
+
+    // 抜けた積み木が光る軌跡を描いて自分の台のてっぺんへ飛び、積み上がるアニメーション
+    drawFlyingBlocks();
+
+    // フィナーレ時に1位の子を照らすスポットライト
+    if (isFinale) {
+      const winner = towers[medal.holderIndex];
+      const spotGrad = ctx.createLinearGradient(winner.x, -220, winner.x, GROUND_Y + 20);
+      spotGrad.addColorStop(0, 'rgba(255, 248, 185, 0.36)');
+      spotGrad.addColorStop(1, 'rgba(255, 248, 185, 0.05)');
+      ctx.fillStyle = spotGrad;
+      ctx.beginPath();
+      ctx.moveTo(winner.x - 40, -220);
+      ctx.lineTo(winner.x + 40, -220);
+      ctx.lineTo(winner.x + 125, GROUND_Y + 20);
+      ctx.lineTo(winner.x - 125, GROUND_Y + 20);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 一番高い位置にいる子の首へ移動する金メダル（プレイヤーの時は1.2倍でさらに見栄えよく）
+    const neckMedalScale = medal.flying ? 1.3 : (medal.holderIndex === 0 ? 1.18 : 1.0);
+    drawGoldMedalIcon(medal.x, medal.y, neckMedalScale, true);
+
+    // パーティクル・紙吹雪
+    particles.forEach(p => {
+      ctx.save();
+      ctx.globalAlpha = clamp(p.life / p.maxLife, 0, 1);
+      ctx.fillStyle = p.color;
+      if (p.star) {
+        drawStarShape(p.x, p.y, 5, p.size, p.size * 0.45);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+
+    // 放置時の指ドラッグガイド
+    drawFingerTutorial();
+
+    ctx.restore();
+
+    // 固定UIレイヤー（細く明るい左端メダル帯・10本ごとの段階バー・ボタン）
+    drawUILayer();
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // メインループ起動
+  // =========================================================
+  initGame();
+
+  let lastTimestamp = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTimestamp) / 1000));
+    lastTimestamp = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
