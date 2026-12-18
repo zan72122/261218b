@@ -1,0 +1,3392 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>&#x1F69C;</title>
+<style>
+  * {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #8fd3f4;
+    touch-action: none;
+    overscroll-behavior: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  // iPad Landscape Logical Viewport (3:2 base with seamless edge bleed)
+  const LW = 1200;
+  const LH = 800;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let dpr = 1;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    viewScale = Math.min(w / LW, h / LH);
+    viewOffsetX = (w - LW * viewScale) * 0.5;
+    viewOffsetY = (h - LH * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function toLogical(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  // =========================================================
+  // Procedural WebAudio Sound Engine (No External Files)
+  // =========================================================
+  const SFX = {
+    ctx: null,
+    muted: false,
+    started: false,
+    engineOsc: null,
+    engineSub: null,
+    engineFilter: null,
+    engineGain: null,
+    noiseBuffer: null,
+
+    init() {
+      if (this.started) {
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+        return;
+      }
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      this.ctx = new AudioCtx();
+      this.started = true;
+
+      const len = this.ctx.sampleRate * 2;
+      this.noiseBuffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = this.noiseBuffer.getChannelData(0);
+      let prev = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        prev = (prev + 0.09 * w) / 1.09;
+        data[i] = prev * 2.3;
+      }
+
+      this.engineOsc = this.ctx.createOscillator();
+      this.engineSub = this.ctx.createOscillator();
+      this.engineFilter = this.ctx.createBiquadFilter();
+      this.engineGain = this.ctx.createGain();
+
+      this.engineOsc.type = 'sawtooth';
+      this.engineOsc.frequency.value = 36;
+      this.engineSub.type = 'triangle';
+      this.engineSub.frequency.value = 18;
+
+      this.engineFilter.type = 'lowpass';
+      this.engineFilter.frequency.value = 125;
+      this.engineFilter.Q.value = 2.4;
+
+      this.engineGain.gain.value = 0.035;
+
+      this.engineOsc.connect(this.engineFilter);
+      this.engineSub.connect(this.engineFilter);
+      this.engineFilter.connect(this.engineGain);
+      this.engineGain.connect(this.ctx.destination);
+
+      this.engineOsc.start();
+      this.engineSub.start();
+    },
+
+    updateEngine(throttle) {
+      if (!this.ctx || !this.engineGain) return;
+      const t = this.ctx.currentTime;
+      if (this.muted) {
+        this.engineGain.gain.setTargetAtTime(0, t, 0.05);
+        return;
+      }
+      const chug = Math.sin(performance.now() * (0.024 + throttle * 0.034)) * 3.8;
+      const freq = 34 + throttle * 30 + chug;
+      this.engineOsc.frequency.setTargetAtTime(freq, t, 0.04);
+      this.engineSub.frequency.setTargetAtTime(freq * 0.5, t, 0.04);
+      this.engineFilter.frequency.setTargetAtTime(120 + throttle * 220, t, 0.05);
+      this.engineGain.gain.setTargetAtTime(0.032 + throttle * 0.075, t, 0.05);
+    },
+
+    clank(attach = true) {
+      if (!this.ctx || this.muted) return;
+      const t = this.ctx.currentTime;
+
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(attach ? 210 : 270, t);
+      osc.frequency.exponentialRampToValueAtTime(attach ? 56 : 115, t + 0.17);
+      gain.gain.setValueAtTime(0.3, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.2);
+
+      const pin = this.ctx.createOscillator();
+      const pinG = this.ctx.createGain();
+      pin.type = 'square';
+      pin.frequency.setValueAtTime(attach ? 880 : 620, t + 0.06);
+      pin.frequency.exponentialRampToValueAtTime(attach ? 1420 : 350, t + 0.14);
+      pinG.gain.setValueAtTime(0.12, t + 0.06);
+      pinG.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+      pin.connect(pinG);
+      pinG.connect(this.ctx.destination);
+      pin.start(t + 0.06);
+      pin.stop(t + 0.16);
+
+      if (attach) {
+        this.chime([523.25, 659.25], 0.08, 0.1);
+      }
+    },
+
+    soilDig() {
+      if (!this.ctx || this.muted || !this.noiseBuffer) return;
+      const t = this.ctx.currentTime;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.playbackRate.value = 0.68 + Math.random() * 0.45;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 250 + Math.random() * 170;
+      filter.Q.value = 1.1;
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.15, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx.destination);
+      src.start(t, Math.random() * 1.4, 0.13);
+    },
+
+    waterSplash() {
+      if (!this.ctx || this.muted || !this.noiseBuffer) return;
+      const t = this.ctx.currentTime;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.playbackRate.value = 1.35 + Math.random() * 0.65;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 920 + Math.random() * 640;
+      filter.Q.value = 1.7;
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.095, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx.destination);
+      src.start(t, Math.random() * 1.4, 0.16);
+    },
+
+    waterPour() {
+      if (!this.ctx || this.muted || !this.noiseBuffer) return;
+      const t = this.ctx.currentTime;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(420, t);
+      filter.frequency.linearRampToValueAtTime(790, t + 1.8);
+      filter.Q.value = 1.1;
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.13, t + 0.35);
+      gain.gain.linearRampToValueAtTime(0.09, t + 2.5);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 3.4);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx.destination);
+      src.start(t);
+      src.stop(t + 3.45);
+    },
+
+    boing() {
+      if (!this.ctx || this.muted) return;
+      const t = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(250, t);
+      osc.frequency.linearRampToValueAtTime(185, t + 0.11);
+      osc.frequency.linearRampToValueAtTime(295, t + 0.24);
+      gain.gain.setValueAtTime(0.14, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.27);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.28);
+    },
+
+    starPing(idx) {
+      if (!this.ctx || this.muted) return;
+      const notes = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66];
+      const freq = notes[idx % notes.length];
+      const t = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.02, t + 0.25);
+      gain.gain.setValueAtTime(0.11, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.29);
+    },
+
+    chime(notes, step = 0.085, vol = 0.13) {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      notes.forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, now + i * step);
+        gain.gain.setValueAtTime(vol, now + i * step);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * step + 0.38);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now + i * step);
+        osc.stop(now + i * step + 0.4);
+      });
+    },
+
+    birdChirp() {
+      if (!this.ctx || this.muted) return;
+      const t = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      const base = 1650 + Math.random() * 650;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(base, t);
+      osc.frequency.exponentialRampToValueAtTime(base * 1.35, t + 0.06);
+      osc.frequency.exponentialRampToValueAtTime(base * 0.92, t + 0.13);
+      osc.frequency.exponentialRampToValueAtTime(base * 1.45, t + 0.2);
+      gain.gain.setValueAtTime(0.085, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.23);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.24);
+    }
+  };
+
+  // =========================================================
+  // World Constants & Layout Coordinates
+  // =========================================================
+  const NUM_PLOTS = 6;         // 6 wide, clearly visible plots behind tractor
+  const NUM_TINES = 24;        // 24 large individual curved rotary blades (8 flanges x 3 blades)
+  const NUM_HARROW_TINES = 24; // 24 puddling blades on drive harrow
+  const NUM_STARS = 7;         // 7 extra-large bright golden stars
+
+  const FIELD_TOP_Y = 180;
+  const FIELD_BOT_Y = 584;
+
+  // Large Implement Storage Docks located right near bottom-center!
+  const DOCK_ROTARY = { x: 398, y: 638 };
+  const DOCK_HARROW = { x: 802, y: 638 };
+  const HITCH_POS = { x: 600, y: 472 };
+
+  // Bottom Bright Controls
+  const PEDAL_POS = { x: 1108, y: 742, r: 54 };
+  const SOUND_BTN = { x: 1152, y: 44, r: 26 };
+  const RESET_BTN = { x: 1084, y: 44, r: 26 };
+
+  // Foreground bottom-edge X table for the 7 ridge lines separating the 6 plots
+  // Guarantees all 6 plots stay visible on screen while the active plot expands wide behind the tractor!
+  const FOCUS_BOT_X = [
+    [30, 845, 924, 1003, 1082, 1161, 1240],   // Plot 0 active
+    [-40, 255, 885, 974, 1063, 1152, 1240],   // Plot 1 active
+    [-40, 112, 268, 892, 1008, 1124, 1240],   // Plot 2 active
+    [-40, 76, 192, 308, 932, 1086, 1240],     // Plot 3 active
+    [-40, 48, 136, 224, 315, 945, 1240],      // Plot 4 active
+    [-40, 38, 116, 194, 272, 355, 1170]       // Plot 5 active
+  ];
+  const SYM_BOT_X = [-36, 176, 388, 600, 812, 1024, 1236];
+
+  let state = null;
+
+  function createInitialState() {
+    const plots = [];
+    for (let i = 0; i < NUM_PLOTS; i++) {
+      plots.push({
+        tilled: 0,           // 0..1 fluffy dark soil progress
+        overflowSoil: 0,     // 0..0.36 chained soil spilled from left neighbor
+        waterFilled: 0,      // 0..1 sequential water spread
+        leveled: 0,          // 0..1 flat mirror water reflecting sky/sunset
+        seeded: false,
+        sproutGrow: 0,
+        overflowMounds: []   // Visible spilled soil piles along left border of next plot
+      });
+    }
+
+    // 24 Large Individual Rotary Tines: 8 flanges across 532px shaft x 3 blades per flange
+    const tines = [];
+    const numFlanges = 8;
+    const perFlange = 3;
+    for (let f = 0; f < numFlanges; f++) {
+      const fx = -266 + (f / (numFlanges - 1)) * 532;
+      for (let b = 0; b < perFlange; b++) {
+        const angleOffset = (b * (Math.PI * 2) / perFlange) + f * 0.48;
+        const curveDir = (f % 2 === 0 ? 1 : -1) * (b === 1 ? -1 : 1);
+        tines.push({
+          fx,
+          flangeIndex: f,
+          angleOffset,
+          curveDir
+        });
+      }
+    }
+
+    const clouds = [
+      { x: 150, y: 84, s: 1.05, v: 9 },
+      { x: 485, y: 60, s: 1.25, v: 7 },
+      { x: 855, y: 92, s: 0.95, v: 10 },
+      { x: 1110, y: 68, s: 0.85, v: 8 }
+    ];
+
+    return {
+      // 'TILLING' (Plots 0..5 Morning->Noon->Afternoon)
+      // 'WATERING' (Sunset transition + sequential water fill 0..5)
+      // 'LEVELING' (Plots 0..5 Evening -> Deep Golden Sunset reflection)
+      // 'FINALE' (All 6 mirror paddies reflect setting sun + seed-sowing birds!)
+      phase: 'TILLING',
+      skyStage: 0,          // Smoothly interpolates 0.0 (Morning) -> 1.2 (Noon) -> 2.2 (Evening) -> 3.0 (Deep Sunset Mirror)
+      currentPlot: 0,
+      focusPlotAnim: 0,     // Smooth tween of active plot index 0..5
+      panoramaBlend: 0,     // 0 = focused on active plot, 1 = grand symmetric 6-plot panorama
+      attached: null,       // 'rotary' | 'harrow' | null
+      dragging: null,       // { tool, x, y, startX, startY, fromHitch, pointerId }
+      lockPinAnim: 0,
+      liftHeight: 1,        // 1 = raised, 0 = lowered into soil/water
+      ptoAngle: 0,
+      wheelAngle: 0,
+      rotaryAngle: 0,
+      harrowAngle: 0,
+      flapBounce: 0,
+      throttle: 0,
+      tapBoostTimer: 0,
+      wrongToolShake: 0,
+      idleGuideTimer: 0,
+      wateringTimer: 0,
+      soilClods: [],        // 35..75 big flying 3D soil chunks
+      waterDrops: [],       // Shimmering water splash droplets
+      exhaustPuffs: [],
+      starOrbs: [],         // Golden orbs flying to Star Band
+      mapSparkles: [],      // Celebration rings on bright map tiles
+      ripples: [],
+      birds: [],
+      fallingSeeds: [],
+      starEnergy: 0,
+      starsLit: 0,
+      starBounce: new Array(NUM_STARS).fill(0),
+      mapTileBounce: new Array(NUM_PLOTS).fill(0),
+      plots,
+      tines,
+      clouds,
+      digSoundTimer: 0,
+      time: 0
+    };
+  }
+
+  state = createInitialState();
+
+  // =========================================================
+  // Field Perspective Geometry Helpers (All 6 Plots Wide & Visible)
+  // =========================================================
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function getRidgeTopX(i) {
+    return 24 + (i / NUM_PLOTS) * 1152;
+  }
+
+  function getRidgeBotX(i) {
+    const fp = Math.max(0, Math.min(NUM_PLOTS - 1, state.focusPlotAnim));
+    const i0 = Math.floor(fp);
+    const i1 = Math.min(NUM_PLOTS - 1, i0 + 1);
+    const frac = fp - i0;
+    const focusedX = lerp(FOCUS_BOT_X[i0][i], FOCUS_BOT_X[i1][i], frac);
+    return lerp(focusedX, SYM_BOT_X[i], state.panoramaBlend);
+  }
+
+  // Smooth curve from horizon Y=180 to foreground Y=584 for ridge i at normalized depth v (0=top, 1=bottom)
+  function getRidgeXAtDepth(i, v) {
+    const tx = getRidgeTopX(i);
+    const bx = getRidgeBotX(i);
+    const mx = lerp(tx, bx, 0.42);
+    const u = 1 - v;
+    return u * u * tx + 2 * u * v * mx + v * v * bx;
+  }
+
+  // =========================================================
+  // Touch / Pointer Input Handling
+  // =========================================================
+  const activePointers = new Map();
+  const pedalPointers = new Set();
+
+  function dist(ax, ay, bx, by) {
+    return Math.hypot(ax - bx, ay - by);
+  }
+
+  function getHitTarget(x, y) {
+    if (dist(x, y, SOUND_BTN.x, SOUND_BTN.y) <= SOUND_BTN.r + 10) return 'sound';
+    if ((state.phase === 'FINALE' || state.starsLit >= 2) && dist(x, y, RESET_BTN.x, RESET_BTN.y) <= RESET_BTN.r + 10) return 'reset';
+    if (dist(x, y, PEDAL_POS.x, PEDAL_POS.y) <= PEDAL_POS.r + 18) return 'pedal';
+
+    // Check birds in Finale
+    if (state.phase === 'FINALE') {
+      for (const b of state.birds) {
+        if (dist(x, y, b.x, b.y) < 55) return 'bird';
+      }
+    }
+
+    // Check implement Docks near bottom-center FIRST if unattached
+    if (state.attached !== 'rotary' && (!state.dragging || state.dragging.tool !== 'rotary')) {
+      if (Math.abs(x - DOCK_ROTARY.x) <= 178 && Math.abs(y - DOCK_ROTARY.y) <= 58) {
+        return 'rotary';
+      }
+    }
+    if (state.attached !== 'harrow' && (!state.dragging || state.dragging.tool !== 'harrow')) {
+      if (Math.abs(x - DOCK_HARROW.x) <= 178 && Math.abs(y - DOCK_HARROW.y) <= 58) {
+        return 'harrow';
+      }
+    }
+
+    // Check currently attached implement on tractor rear hitch (extra wide!)
+    if (state.attached && (!state.dragging || state.dragging.tool !== state.attached)) {
+      if (x >= 235 && x <= 965 && y >= 415 && y <= 575) {
+        return state.attached;
+      }
+    }
+
+    // Tap anywhere on tractor or field -> friendly drive boost
+    if (y >= 60 && y <= 585) {
+      return 'drive_area';
+    }
+    return null;
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    SFX.init();
+    canvas.setPointerCapture(e.pointerId);
+    const p = toLogical(e.clientX, e.clientY);
+    activePointers.set(e.pointerId, p);
+    state.idleGuideTimer = 0;
+
+    const hit = getHitTarget(p.x, p.y);
+
+    if (hit === 'sound') {
+      SFX.muted = !SFX.muted;
+      return;
+    }
+    if (hit === 'reset') {
+      SFX.chime([659.25, 783.99, 1046.5], 0.07, 0.13);
+      state = createInitialState();
+      pedalPointers.clear();
+      return;
+    }
+    if (hit === 'bird') {
+      SFX.birdChirp();
+      for (const b of state.birds) {
+        if (dist(p.x, p.y, b.x, b.y) < 70) {
+          b.hop = 1;
+          spawnSeedFromBird(b);
+        }
+      }
+      return;
+    }
+    if (hit === 'pedal') {
+      pedalPointers.add(e.pointerId);
+      state.tapBoostTimer = 0.55;
+      return;
+    }
+    if (hit === 'rotary' || hit === 'harrow') {
+      if (state.dragging) return;
+      const fromHitch = (state.attached === hit);
+      if (fromHitch) {
+        state.attached = null;
+        SFX.clank(false);
+        spawnExhaustPuff(false);
+      }
+      state.dragging = {
+        tool: hit,
+        x: p.x,
+        y: p.y,
+        startX: p.x,
+        startY: p.y,
+        fromHitch,
+        pointerId: e.pointerId
+      };
+      return;
+    }
+    if (hit === 'drive_area') {
+      if (state.attached) {
+        pedalPointers.add(e.pointerId);
+        state.tapBoostTimer = 0.5;
+      } else {
+        SFX.boing();
+        state.wrongToolShake = 0.6;
+      }
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    e.preventDefault();
+    if (!activePointers.has(e.pointerId)) return;
+    const p = toLogical(e.clientX, e.clientY);
+    activePointers.set(e.pointerId, p);
+    if (state.dragging && state.dragging.pointerId === e.pointerId) {
+      state.dragging.x = p.x;
+      state.dragging.y = p.y;
+    }
+  }, { passive: false });
+
+  function endPointer(e) {
+    pedalPointers.delete(e.pointerId);
+    activePointers.delete(e.pointerId);
+
+    if (state.dragging && state.dragging.pointerId === e.pointerId) {
+      const d = state.dragging;
+      const nearHitch = (d.y < 575 && d.x > 220 && d.x < 980) || dist(d.x, d.y, HITCH_POS.x, HITCH_POS.y) < 215;
+      const movedLittle = dist(d.x, d.y, d.startX, d.startY) < 24;
+
+      if (d.fromHitch) {
+        // Dragged off tractor hitch: if dragged down toward dock or away, park it on its dock!
+        if (movedLittle) {
+          state.attached = d.tool;
+          state.lockPinAnim = 1;
+        } else if (d.y >= 560 || !nearHitch) {
+          SFX.clank(false);
+        } else {
+          state.attached = d.tool;
+          state.lockPinAnim = 1;
+          SFX.clank(true);
+        }
+      } else {
+        // Dragged from Center-Bottom Dock (or tapped on Dock): attach or smart-swap onto tractor hitch!
+        if (nearHitch || movedLittle) {
+          state.attached = d.tool;
+          state.lockPinAnim = 1;
+          SFX.clank(true);
+          spawnExhaustPuff(true);
+        }
+      }
+      state.dragging = null;
+    }
+  }
+
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+
+  // =========================================================
+  // Gameplay Mechanics, Particles & Chain Accumulation
+  // =========================================================
+  function getRecommendedTool() {
+    if (state.phase === 'TILLING') return 'rotary';
+    if (state.phase === 'LEVELING') return 'harrow';
+    return null;
+  }
+
+  function computeTargetSkyStage() {
+    if (state.phase === 'TILLING') {
+      // Every finished plot noticeably advances the sky from early Morning (0.0) -> bright Noon (1.15) -> warm late Afternoon (1.85)!
+      const p = state.currentPlot + state.plots[state.currentPlot].tilled;
+      return (p / NUM_PLOTS) * 1.9;
+    }
+    if (state.phase === 'WATERING') {
+      return 2.15;
+    }
+    if (state.phase === 'LEVELING') {
+      // Every leveled paddy plot deepens the sunset from golden Evening (2.2) -> dramatic glowing Sunset mirror (3.0)!
+      const p = state.currentPlot + state.plots[state.currentPlot].leveled;
+      return 2.2 + (p / NUM_PLOTS) * 0.8;
+    }
+    return 3.0;
+  }
+
+  function spawnExhaustPuff(star = false) {
+    state.exhaustPuffs.push({
+      x: 392,
+      y: 62,
+      vx: -16 - Math.random() * 22,
+      vy: -52 - Math.random() * 34,
+      r: star ? 17 : 11 + Math.random() * 7,
+      life: 1,
+      star
+    });
+  }
+
+  function spawnMapCelebration(plotIdx, color) {
+    const tileW = 95;
+    const gap = 8;
+    const cx = 34 + plotIdx * (tileW + gap) + tileW * 0.5;
+    const cy = 745;
+    state.mapSparkles.push({ x: cx, y: cy, r: 16, alpha: 1, color });
+  }
+
+  function spawnBigSoilClods(count, allowNeighborOverflow) {
+    const nextPlot = state.currentPlot + 1 < NUM_PLOTS ? state.plots[state.currentPlot + 1] : null;
+    const rightRidgeBotX = getRidgeXAtDepth(state.currentPlot + 1, 0.85);
+
+    for (let i = 0; i < count; i++) {
+      const tine = state.tines[(Math.random() * state.tines.length) | 0];
+      const worldX = HITCH_POS.x + tine.fx * 1.02 + (Math.random() - 0.5) * 20;
+      const worldY = 538 + (Math.random() - 0.5) * 22;
+
+      // ~28% of clods visibly arc rightward over the ridge into the neighboring plot!
+      const goesToNeighbor = allowNeighborOverflow && nextPlot && Math.random() < 0.28;
+
+      let vx, vy, landY;
+      if (goesToNeighbor) {
+        const targetX = rightRidgeBotX + 26 + Math.random() * 95;
+        const flightT = 0.62 + Math.random() * 0.2;
+        vx = (targetX - worldX) / flightT;
+        vy = -240 - Math.random() * 135;
+        landY = 430 + Math.random() * 135;
+      } else {
+        vx = (Math.random() - 0.5) * 260 + tine.curveDir * 42;
+        vy = -165 - Math.random() * 220;
+        landY = 515 + Math.random() * 64;
+      }
+
+      // Extra-large chunky 3D soil clod polygon (radius 9..18px so every clod is bold & unmistakable!)
+      const verts = [];
+      const sides = 6 + ((Math.random() * 2) | 0);
+      const baseR = goesToNeighbor ? (11 + Math.random() * 7) : (8.5 + Math.random() * 8.5);
+      for (let s = 0; s < sides; s++) {
+        const a = (s / sides) * Math.PI * 2;
+        const rad = baseR * (0.74 + Math.random() * 0.46);
+        verts.push({ x: Math.cos(a) * rad, y: Math.sin(a) * rad });
+      }
+
+      state.soilClods.push({
+        x: worldX,
+        y: worldY,
+        vx,
+        vy,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 11,
+        verts,
+        r: baseR,
+        shade: Math.random(),
+        toNeighbor: goesToNeighbor,
+        groundY: landY,
+        bounced: false,
+        life: 1.0
+      });
+    }
+
+    if (Math.random() < 0.55) {
+      const targetStarIdx = Math.min(state.starsLit, NUM_STARS - 1);
+      state.starOrbs.push({
+        x: HITCH_POS.x + (Math.random() - 0.5) * 420,
+        y: 525,
+        tx: 706 + targetStarIdx * 45,
+        ty: 736,
+        t: 0,
+        kind: 'soil'
+      });
+    }
+  }
+
+  function spawnWaterSplashes(count) {
+    for (let i = 0; i < count; i++) {
+      const worldX = HITCH_POS.x + (Math.random() - 0.5) * 580;
+      const worldY = 540 + (Math.random() - 0.5) * 18;
+      state.waterDrops.push({
+        x: worldX,
+        y: worldY,
+        vx: (Math.random() - 0.5) * 235,
+        vy: -135 - Math.random() * 185,
+        r: 5 + Math.random() * 7.5,
+        groundY: 515 + Math.random() * 64,
+        life: 1.0
+      });
+    }
+
+    if (Math.random() < 0.4) {
+      state.ripples.push({
+        x: HITCH_POS.x + (Math.random() - 0.5) * 500,
+        y: 500 + Math.random() * 72,
+        r: 6,
+        maxR: 46 + Math.random() * 28,
+        alpha: 0.8
+      });
+    }
+
+    if (Math.random() < 0.58) {
+      const targetStarIdx = Math.min(state.starsLit, NUM_STARS - 1);
+      state.starOrbs.push({
+        x: HITCH_POS.x + (Math.random() - 0.5) * 460,
+        y: 530,
+        tx: 706 + targetStarIdx * 45,
+        ty: 736,
+        t: 0,
+        kind: 'water'
+      });
+    }
+  }
+
+  function addStarEnergy(amount) {
+    state.starEnergy += amount;
+    const targetStars = Math.min(NUM_STARS, Math.floor(state.starEnergy / 15));
+    if (targetStars > state.starsLit) {
+      for (let s = state.starsLit; s < targetStars; s++) {
+        state.starBounce[s] = 1.0;
+        SFX.starPing(s);
+        spawnExhaustPuff(true);
+      }
+      state.starsLit = targetStars;
+    } else if (state.starsLit === NUM_STARS && Math.floor(state.starEnergy) % 16 === 0) {
+      const idx = Math.floor(Math.random() * NUM_STARS);
+      state.starBounce[idx] = 0.85;
+    }
+  }
+
+  function startFinaleBirds() {
+    state.birds = [];
+    for (let i = 0; i < 8; i++) {
+      state.birds.push({
+        x: -90 - i * 105,
+        y: 82 + (i % 3) * 34,
+        targetX: 145 + i * 130,
+        targetY: 96 + Math.sin(i * 1.3) * 34,
+        wingPhase: Math.random() * Math.PI * 2,
+        seedTimer: 0.6 + i * 0.32,
+        seedsDropped: 0,
+        hop: 0
+      });
+    }
+    SFX.chime([523.25, 659.25, 783.99, 1046.5, 1318.5], 0.1, 0.16);
+  }
+
+  function spawnSeedFromBird(b) {
+    state.fallingSeeds.push({
+      x: b.x,
+      y: b.y + 12,
+      vx: (Math.random() - 0.5) * 26,
+      vy: 45,
+      targetY: 280 + Math.random() * 270
+    });
+  }
+
+  // =========================================================
+  // Main Simulation Update
+  // =========================================================
+  function update(dt) {
+    state.time += dt;
+
+    // Clouds drift
+    for (const c of state.clouds) {
+      c.x += c.v * dt;
+      if (c.x > LW + 150) c.x = -150;
+    }
+
+    // Smooth camera focus & panorama transitions across the 6 wide plots
+    state.focusPlotAnim += (state.currentPlot - state.focusPlotAnim) * Math.min(1, dt * 3.6);
+    const wantPanorama = (state.phase === 'WATERING' || state.phase === 'FINALE') ? 1 : 0;
+    state.panoramaBlend += (wantPanorama - state.panoramaBlend) * Math.min(1, dt * 2.2);
+
+    // Smooth sky progression (Morning -> Noon -> Evening -> Deep Sunset Mirror)
+    const targetSky = computeTargetSkyStage();
+    state.skyStage += (targetSky - state.skyStage) * Math.min(1, dt * 1.8);
+
+    if (state.lockPinAnim > 0) state.lockPinAnim = Math.max(0, state.lockPinAnim - dt * 2.5);
+    if (state.wrongToolShake > 0) state.wrongToolShake = Math.max(0, state.wrongToolShake - dt * 2.2);
+    if (state.tapBoostTimer > 0) state.tapBoostTimer = Math.max(0, state.tapBoostTimer - dt);
+
+    for (let i = 0; i < NUM_STARS; i++) {
+      if (state.starBounce[i] > 0) state.starBounce[i] = Math.max(0, state.starBounce[i] - dt * 2.5);
+    }
+    for (let i = 0; i < NUM_PLOTS; i++) {
+      if (state.mapTileBounce[i] > 0) state.mapTileBounce[i] = Math.max(0, state.mapTileBounce[i] - dt * 2.3);
+    }
+    for (let i = state.mapSparkles.length - 1; i >= 0; i--) {
+      const ms = state.mapSparkles[i];
+      ms.r += dt * 95;
+      ms.alpha -= dt * 1.6;
+      if (ms.alpha <= 0) state.mapSparkles.splice(i, 1);
+    }
+
+    // Evening Sequential Water Flooding across all 6 finished plots (Plot 0 -> Plot 5)
+    if (state.phase === 'WATERING') {
+      state.wateringTimer += dt;
+      const floodDuration = 3.2;
+      for (let i = 0; i < NUM_PLOTS; i++) {
+        const startT = (i / NUM_PLOTS) * (floodDuration * 0.76);
+        const prog = Math.max(0, Math.min(1, (state.wateringTimer - startT) / 0.72));
+        if (state.plots[i].waterFilled < 0.5 && prog >= 0.5) {
+          state.mapTileBounce[i] = 0.85;
+          spawnMapCelebration(i, '#4ad4ff');
+        }
+        state.plots[i].waterFilled = prog;
+      }
+      if (Math.random() < 0.4) {
+        state.ripples.push({
+          x: 120 + Math.min(1, state.wateringTimer / floodDuration) * 960 + (Math.random() - 0.5) * 100,
+          y: 320 + Math.random() * 230,
+          r: 6,
+          maxR: 52,
+          alpha: 0.75
+        });
+      }
+      if (state.wateringTimer >= floodDuration + 0.35) {
+        state.phase = 'LEVELING';
+        state.currentPlot = 0;
+        state.focusPlotAnim = 0;
+        state.idleGuideTimer = 1.8;
+        SFX.chime([587.33, 783.99, 987.77], 0.09, 0.13);
+      }
+    }
+
+    // Driving & Implement Operation
+    const wantsDrive = (pedalPointers.size > 0 || state.tapBoostTimer > 0) && !state.dragging && state.phase !== 'WATERING';
+    if (wantsDrive) {
+      state.idleGuideTimer = 0;
+      state.throttle = Math.min(1, state.throttle + dt * 4.5);
+    } else {
+      state.throttle = Math.max(0, state.throttle - dt * 3.8);
+      if (!state.dragging) state.idleGuideTimer += dt;
+    }
+
+    SFX.updateEngine(state.throttle);
+
+    if (Math.random() < (0.04 + state.throttle * 0.32)) {
+      spawnExhaustPuff(false);
+    }
+
+    if (state.throttle > 0.05) {
+      const needed = getRecommendedTool();
+      const hasTool = state.attached !== null;
+      const isRightTool = (state.attached === needed) || (state.phase === 'FINALE' && hasTool);
+
+      if (hasTool) {
+        state.ptoAngle += dt * (8 + state.throttle * 18);
+        state.liftHeight = Math.max(0, state.liftHeight - dt * 4.2);
+        if (state.attached === 'rotary') {
+          state.rotaryAngle += dt * (6.5 + state.throttle * 13.5);
+        } else if (state.attached === 'harrow') {
+          state.harrowAngle += dt * (9.5 + state.throttle * 18.5);
+        }
+      } else {
+        state.liftHeight = Math.min(1, state.liftHeight + dt * 3.0);
+        if (state.wrongToolShake <= 0.05) {
+          state.wrongToolShake = 0.7;
+          SFX.boing();
+        }
+      }
+
+      if (hasTool && !isRightTool && state.phase !== 'FINALE') {
+        state.wheelAngle += dt * 1.2 * state.throttle;
+        if (state.wrongToolShake <= 0.05) {
+          state.wrongToolShake = 0.8;
+          SFX.boing();
+        }
+        if (state.attached === 'rotary' && Math.random() < 0.3) spawnWaterSplashes(2);
+        if (state.attached === 'harrow' && Math.random() < 0.25) spawnBigSoilClods(1, false);
+      } else if (isRightTool) {
+        state.wheelAngle += dt * (2.6 + state.throttle * 4.2);
+        state.digSoundTimer -= dt;
+
+        if (state.phase === 'TILLING') {
+          const plot = state.plots[state.currentPlot];
+          // Neighboring overflow soil makes the next plot noticeably faster & fluffier to till!
+          const chainBonus = 1 + plot.overflowSoil * 1.4;
+          const rate = 0.42 * chainBonus * state.throttle;
+          plot.tilled = Math.min(1, plot.tilled + dt * rate);
+
+          const clodBurst = state.soilClods.length < 44 ? 6 : 4;
+          spawnBigSoilClods(clodBurst, true);
+          state.flapBounce = 0.65 + Math.random() * 0.35;
+
+          if (state.digSoundTimer <= 0) {
+            SFX.soilDig();
+            state.digSoundTimer = 0.085;
+          }
+
+          if (plot.tilled >= 1) {
+            plot.tilled = 1;
+            state.mapTileBounce[state.currentPlot] = 1.0;
+            spawnMapCelebration(state.currentPlot, '#42e65c');
+            // Bright ascending chime as sky shifts one step closer from Morning -> Noon -> Afternoon!
+            const baseFreq = 523.25 + state.currentPlot * 45;
+            SFX.chime([baseFreq, baseFreq * 1.25, baseFreq * 1.5], 0.075, 0.14);
+
+            if (state.currentPlot + 1 < NUM_PLOTS) {
+              state.currentPlot++;
+              const nextP = state.plots[state.currentPlot];
+              nextP.tilled = Math.max(nextP.tilled, nextP.overflowSoil);
+            } else {
+              // All 6 plots richly tilled! Begin Evening Watering!
+              state.phase = 'WATERING';
+              state.wateringTimer = 0;
+              state.throttle = 0;
+              pedalPointers.clear();
+              SFX.waterPour();
+            }
+          }
+        } else if (state.phase === 'LEVELING') {
+          const plot = state.plots[state.currentPlot];
+          const rate = 0.48 * state.throttle;
+          plot.leveled = Math.min(1, plot.leveled + dt * rate);
+
+          spawnWaterSplashes(state.waterDrops.length < 40 ? 6 : 4);
+
+          if (state.digSoundTimer <= 0) {
+            SFX.waterSplash();
+            state.digSoundTimer = 0.095;
+          }
+
+          if (plot.leveled >= 1) {
+            plot.leveled = 1;
+            state.mapTileBounce[state.currentPlot] = 1.0;
+            spawnMapCelebration(state.currentPlot, '#38d4ff');
+            const baseFreq = 587.33 + state.currentPlot * 48;
+            SFX.chime([baseFreq, baseFreq * 1.25, baseFreq * 1.5], 0.075, 0.13);
+
+            if (state.currentPlot + 1 < NUM_PLOTS) {
+              state.currentPlot++;
+            } else {
+              // All 6 plots mirror the glowing setting sun! Cue Seed-Sowing Birds!
+              state.phase = 'FINALE';
+              startFinaleBirds();
+            }
+          }
+        } else if (state.phase === 'FINALE') {
+          spawnWaterSplashes(3);
+          if (state.digSoundTimer <= 0) {
+            SFX.waterSplash();
+            state.digSoundTimer = 0.11;
+          }
+        }
+      }
+    } else {
+      state.liftHeight = Math.min(1, state.liftHeight + dt * 2.6);
+      state.flapBounce = Math.max(0, state.flapBounce - dt * 3.5);
+    }
+
+    // Update Big Flying 3D Soil Clods & Neighboring Plot Accumulation
+    for (let i = state.soilClods.length - 1; i >= 0; i--) {
+      const c = state.soilClods[i];
+      c.x += c.vx * dt;
+      c.y += c.vy * dt;
+      c.vy += 680 * dt;
+      c.rot += c.vrot * dt;
+
+      if (c.y >= c.groundY) {
+        if (!c.bounced) {
+          c.bounced = true;
+          c.y = c.groundY;
+          c.vy = -Math.abs(c.vy) * 0.28;
+          c.vx *= 0.42;
+
+          // Accumulate visible fluffy soil mound onto neighboring plot!
+          if (c.toNeighbor && state.currentPlot + 1 < NUM_PLOTS) {
+            const nextP = state.plots[state.currentPlot + 1];
+            nextP.overflowSoil = Math.min(0.36, nextP.overflowSoil + 0.02);
+            if (nextP.overflowMounds.length < 26) {
+              const depthV = Math.max(0.15, Math.min(0.95, (c.groundY - FIELD_TOP_Y) / (FIELD_BOT_Y - FIELD_TOP_Y)));
+              nextP.overflowMounds.push({
+                v: depthV,
+                u: 0.04 + Math.random() * 0.28,
+                r: 10 + Math.random() * 9
+              });
+            }
+          }
+        } else {
+          c.life -= dt * 2.5;
+        }
+      }
+      if (c.life <= 0 || c.x < -80 || c.x > LW + 100) {
+        state.soilClods.splice(i, 1);
+      }
+    }
+
+    // Update Water Splash Droplets
+    for (let i = state.waterDrops.length - 1; i >= 0; i--) {
+      const w = state.waterDrops[i];
+      w.x += w.vx * dt;
+      w.y += w.vy * dt;
+      w.vy += 630 * dt;
+      if (w.y >= w.groundY) {
+        if (state.ripples.length < 26 && Math.random() < 0.28) {
+          state.ripples.push({
+            x: w.x,
+            y: w.groundY,
+            r: 4,
+            maxR: 24 + Math.random() * 14,
+            alpha: 0.6
+          });
+        }
+        state.waterDrops.splice(i, 1);
+      }
+    }
+
+    // Update Water Ripples
+    for (let i = state.ripples.length - 1; i >= 0; i--) {
+      const rp = state.ripples[i];
+      rp.r += dt * 44;
+      rp.alpha -= dt * 0.85;
+      if (rp.alpha <= 0 || rp.r >= rp.maxR) state.ripples.splice(i, 1);
+    }
+
+    // Update Star Orbs flying into the Golden Star Band
+    for (let i = state.starOrbs.length - 1; i >= 0; i--) {
+      const o = state.starOrbs[i];
+      o.t += dt * 1.9;
+      if (o.t >= 1) {
+        addStarEnergy(1);
+        state.starOrbs.splice(i, 1);
+      }
+    }
+
+    // Update Exhaust Puffs
+    for (let i = state.exhaustPuffs.length - 1; i >= 0; i--) {
+      const ep = state.exhaustPuffs[i];
+      ep.x += ep.vx * dt;
+      ep.y += ep.vy * dt;
+      ep.r += dt * 18;
+      ep.life -= dt * 1.15;
+      if (ep.life <= 0) state.exhaustPuffs.splice(i, 1);
+    }
+
+    // Finale Birds & Sprouts across all 6 mirror plots
+    if (state.phase === 'FINALE') {
+      for (const b of state.birds) {
+        b.x += (b.targetX - b.x) * Math.min(1, dt * 1.5);
+        const bob = Math.sin(state.time * 2.7 + b.targetX * 0.02) * 12;
+        b.y += (b.targetY + bob - b.y) * Math.min(1, dt * 2.5);
+        b.wingPhase += dt * 11;
+        if (b.hop > 0) b.hop = Math.max(0, b.hop - dt * 3);
+
+        b.seedTimer -= dt;
+        if (b.seedTimer <= 0 && b.seedsDropped < 4 && Math.abs(b.x - b.targetX) < 130) {
+          b.seedTimer = 1.2 + Math.random() * 1.0;
+          b.seedsDropped++;
+          spawnSeedFromBird(b);
+          if (Math.random() < 0.45) SFX.birdChirp();
+        }
+      }
+
+      for (let i = state.fallingSeeds.length - 1; i >= 0; i--) {
+        const s = state.fallingSeeds[i];
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        s.vy += 240 * dt;
+        if (s.y >= s.targetY) {
+          state.ripples.push({
+            x: s.x,
+            y: s.targetY,
+            r: 4,
+            maxR: 34,
+            alpha: 0.85
+          });
+          const pIdx = Math.max(0, Math.min(NUM_PLOTS - 1, Math.floor((s.x / LW) * NUM_PLOTS)));
+          if (!state.plots[pIdx].seeded) {
+            state.plots[pIdx].seeded = true;
+            state.mapTileBounce[pIdx] = 0.85;
+          }
+          for (const pl of state.plots) {
+            if (!pl.seeded && Math.random() < 0.35) pl.seeded = true;
+          }
+          SFX.starPing(pIdx);
+          state.fallingSeeds.splice(i, 1);
+        }
+      }
+
+      for (const pl of state.plots) {
+        if (pl.seeded && pl.sproutGrow < 1) {
+          pl.sproutGrow = Math.min(1, pl.sproutGrow + dt * 0.45);
+        }
+      }
+    }
+  }
+
+  // =========================================================
+  // Color Interpolation & Drawing Helpers (Zero Text / Zero Numbers)
+  // =========================================================
+  function lerpRGBArray(c1, c2, t) {
+    const cl = Math.max(0, Math.min(1, t));
+    return [
+      Math.round(lerp(c1[0], c2[0], cl)),
+      Math.round(lerp(c1[1], c2[1], cl)),
+      Math.round(lerp(c1[2], c2[2], cl))
+    ];
+  }
+
+  function rgbStr(arr) {
+    return `rgb(${arr[0]},${arr[1]},${arr[2]})`;
+  }
+
+  // 4-Stage Sky Palette: 0=Morning, 1=Noon, 2=Early Evening, 3=Deep Glowing Sunset
+  function sampleSkyPalette(stage) {
+    const palettes = [
+      { // 0: Fresh Morning (rose-gold horizon, soft morning sky)
+        top: [98, 186, 245],
+        mid: [176, 226, 252],
+        low: [255, 224, 182],
+        cloud: [255, 250, 244],
+        mtn1: [122, 180, 146],
+        mtn2: [88, 154, 100],
+        grass: [110, 174, 68]
+      },
+      { // 1: Bright Sunny Noon (vivid azure blue, crisp white clouds)
+        top: [32, 142, 242],
+        mid: [118, 204, 255],
+        low: [220, 246, 255],
+        cloud: [255, 255, 255],
+        mtn1: [86, 168, 118],
+        mtn2: [64, 145, 76],
+        grass: [96, 168, 56]
+      },
+      { // 2: Warm Evening (amber-orange sunset begins)
+        top: [88, 68, 138],
+        mid: [242, 132, 78],
+        low: [255, 206, 108],
+        cloud: [255, 204, 152],
+        mtn1: [112, 78, 108],
+        mtn2: [82, 62, 76],
+        grass: [92, 112, 48]
+      },
+      { // 3: Deep Crimson-Gold Sunset Mirror Climax!
+        top: [54, 34, 104],
+        mid: [228, 86, 74],
+        low: [255, 196, 76],
+        cloud: [255, 168, 116],
+        mtn1: [84, 48, 92],
+        mtn2: [60, 38, 68],
+        grass: [76, 92, 42]
+      }
+    ];
+
+    const s = Math.max(0, Math.min(3, stage));
+    const idx = Math.min(2, Math.floor(s));
+    const t = s - idx;
+    const a = palettes[idx];
+    const b = palettes[idx + 1];
+    return {
+      top: rgbStr(lerpRGBArray(a.top, b.top, t)),
+      mid: rgbStr(lerpRGBArray(a.mid, b.mid, t)),
+      low: rgbStr(lerpRGBArray(a.low, b.low, t)),
+      topArr: lerpRGBArray(a.top, b.top, t),
+      midArr: lerpRGBArray(a.mid, b.mid, t),
+      lowArr: lerpRGBArray(a.low, b.low, t),
+      cloud: rgbStr(lerpRGBArray(a.cloud, b.cloud, t)),
+      mtn1: rgbStr(lerpRGBArray(a.mtn1, b.mtn1, t)),
+      mtn2: rgbStr(lerpRGBArray(a.mtn2, b.mtn2, t)),
+      grass: rgbStr(lerpRGBArray(a.grass, b.grass, t))
+    };
+  }
+
+  function getSunPos() {
+    const s = state.skyStage;
+    if (s <= 1) {
+      // Morning (right-east low) -> Noon (high overhead)
+      return {
+        x: lerp(955, 650, s),
+        y: lerp(124, 58, s),
+        r: lerp(42, 48, s)
+      };
+    } else if (s <= 2) {
+      // Noon -> Evening (moves toward center so it gleams through ROPS & reflects on paddies)
+      const t = s - 1;
+      return {
+        x: lerp(650, 600, t),
+        y: lerp(58, 112, t),
+        r: lerp(48, 56, t)
+      };
+    } else {
+      // Evening -> Deep Glowing Setting Sun right above horizon!
+      const t = Math.min(1, s - 2);
+      return {
+        x: 600,
+        y: lerp(112, 142, t),
+        r: lerp(56, 66, t)
+      };
+    }
+  }
+
+  function roundRectPath(x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function drawStarShape(cx, cy, outerR, innerR, points = 5) {
+    ctx.beginPath();
+    for (let i = 0; i < points * 2; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = (i * Math.PI) / points - Math.PI * 0.5;
+      const x = cx + Math.cos(a) * r;
+      const y = cy + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+  }
+
+  // =========================================================
+  // 1. Render Sky, Sun, Clouds & Distant Mountains
+  // =========================================================
+  function drawSkyAndHorizon(bleedLeft, bleedRight, bleedTop, pal) {
+    const skyGrad = ctx.createLinearGradient(0, bleedTop, 0, FIELD_TOP_Y + 10);
+    skyGrad.addColorStop(0, pal.top);
+    skyGrad.addColorStop(0.55, pal.mid);
+    skyGrad.addColorStop(1, pal.low);
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(bleedLeft, bleedTop, bleedRight - bleedLeft, FIELD_TOP_Y + 15 - bleedTop);
+
+    // Sun & atmospheric halo
+    const sun = getSunPos();
+    const isSunset = state.skyStage > 1.7;
+    const halo = ctx.createRadialGradient(sun.x, sun.y, sun.r * 0.2, sun.x, sun.y, sun.r * 3.2);
+    if (isSunset) {
+      halo.addColorStop(0, 'rgba(255, 246, 175, 0.96)');
+      halo.addColorStop(0.38, 'rgba(255, 132, 54, 0.62)');
+      halo.addColorStop(1, 'rgba(255, 80, 45, 0)');
+    } else {
+      halo.addColorStop(0, 'rgba(255, 253, 220, 0.95)');
+      halo.addColorStop(0.4, 'rgba(255, 238, 155, 0.42)');
+      halo.addColorStop(1, 'rgba(255, 238, 155, 0)');
+    }
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(sun.x, sun.y, sun.r * 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = state.skyStage > 2.1 ? '#ffcf56' : '#fff8c4';
+    ctx.beginPath();
+    ctx.arc(sun.x, sun.y, sun.r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Drifting clouds
+    for (const c of state.clouds) {
+      ctx.save();
+      ctx.translate(c.x, c.y);
+      ctx.scale(c.s, c.s);
+      ctx.fillStyle = pal.cloud;
+      ctx.globalAlpha = 0.9;
+      ctx.beginPath();
+      ctx.arc(0, 0, 24, 0, Math.PI * 2);
+      ctx.arc(24, -7, 30, 0, Math.PI * 2);
+      ctx.arc(52, -2, 23, 0, Math.PI * 2);
+      ctx.arc(25, 9, 22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Gentle distant mountains along Y=180 horizon
+    ctx.fillStyle = pal.mtn1;
+    ctx.beginPath();
+    ctx.moveTo(bleedLeft, FIELD_TOP_Y + 4);
+    ctx.lineTo(bleedLeft, 146);
+    ctx.quadraticCurveTo(175, 102, 365, 148);
+    ctx.quadraticCurveTo(590, 114, 825, 145);
+    ctx.quadraticCurveTo(1035, 98, bleedRight, 148);
+    ctx.lineTo(bleedRight, FIELD_TOP_Y + 4);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = pal.mtn2;
+    ctx.beginPath();
+    ctx.moveTo(bleedLeft, FIELD_TOP_Y + 4);
+    ctx.lineTo(bleedLeft, 162);
+    ctx.quadraticCurveTo(260, 134, 515, 164);
+    ctx.quadraticCurveTo(790, 136, 1070, 160);
+    ctx.lineTo(bleedRight, 166);
+    ctx.lineTo(bleedRight, FIELD_TOP_Y + 4);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // =========================================================
+  // 2. Render Wide 6-Plot Field Panorama Behind Tractor
+  // (Y = 180 .. 584: All 6 plots wide, clear, with strong texture & mirror sky!)
+  // =========================================================
+  function drawWideSixPlotField(bleedLeft, bleedRight, pal) {
+    // Base grassy bank surrounding the 6 plots
+    ctx.fillStyle = pal.grass;
+    ctx.fillRect(bleedLeft, FIELD_TOP_Y - 2, bleedRight - bleedLeft, 422);
+
+    const sun = getSunPos();
+
+    // Draw each of the 6 plots (p = 0 .. 5)
+    for (let p = 0; p < NUM_PLOTS; p++) {
+      const plot = state.plots[p];
+
+      // Build curved perspective polygon for plot p
+      ctx.save();
+      ctx.beginPath();
+      const steps = 10;
+      for (let s = 0; s <= steps; s++) {
+        const v = s / steps;
+        const x = getRidgeXAtDepth(p, v);
+        const y = lerp(FIELD_TOP_Y, FIELD_BOT_Y, v);
+        if (s === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      for (let s = steps; s >= 0; s--) {
+        const v = s / steps;
+        const x = getRidgeXAtDepth(p + 1, v);
+        const y = lerp(FIELD_TOP_Y, FIELD_BOT_Y, v);
+        ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.clip();
+
+      // Bounding box of this plot
+      const minX = Math.min(getRidgeTopX(p), getRidgeBotX(p)) - 20;
+      const maxX = Math.max(getRidgeTopX(p + 1), getRidgeBotX(p + 1)) + 20;
+      const plotSpanW = maxX - minX;
+
+      // --- A) Base Dry Untilled Earth (Light Warm Tan-Ochre with cracks & pebbles) ---
+      const dryGrad = ctx.createLinearGradient(0, FIELD_TOP_Y, 0, FIELD_BOT_Y);
+      if (state.skyStage > 1.8) {
+        dryGrad.addColorStop(0, '#c8955c');
+        dryGrad.addColorStop(1, '#b58048');
+      } else {
+        dryGrad.addColorStop(0, '#e3ba81');
+        dryGrad.addColorStop(1, '#cfa063');
+      }
+      ctx.fillStyle = dryGrad;
+      ctx.fillRect(minX, FIELD_TOP_Y, plotSpanW, FIELD_BOT_Y - FIELD_TOP_Y);
+
+      // Dry surface cracks & pebbles when not fully tilled
+      if (plot.tilled < 0.98) {
+        ctx.strokeStyle = 'rgba(138, 96, 50, 0.42)';
+        ctx.lineWidth = 2;
+        for (let r = 1; r <= 7; r++) {
+          const v = r / 8;
+          const py = lerp(FIELD_TOP_Y, FIELD_BOT_Y, v);
+          const lx = getRidgeXAtDepth(p, v);
+          const rx = getRidgeXAtDepth(p + 1, v);
+          const cx = lerp(lx, rx, ((r * 37 + p * 19) % 100) / 100);
+          ctx.beginPath();
+          ctx.moveTo(cx - 16 * (0.5 + v), py);
+          ctx.lineTo(cx, py + 5);
+          ctx.lineTo(cx + 15 * (0.5 + v), py - 2);
+          ctx.stroke();
+
+          ctx.fillStyle = 'rgba(244, 218, 178, 0.65)';
+          ctx.beginPath();
+          ctx.ellipse(lerp(lx, rx, ((r * 61 + p * 23) % 100) / 100), py + 8, 5 * (0.5 + v), 3 * (0.5 + v), 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // --- B) Rich, Fluffy Tilled Dark Soil (Deep Chocolate Brown + Puffy 3D Cushioned Ridges!) ---
+      if (plot.tilled > 0.01) {
+        // Fill from foreground -> horizon (or full plot depth smoothly!) so the entire plot dramatically transforms!
+        const fillStartV = Math.max(0, 1 - plot.tilled);
+        const fillTopY = lerp(FIELD_TOP_Y, FIELD_BOT_Y, fillStartV);
+
+        const tillGrad = ctx.createLinearGradient(0, FIELD_TOP_Y, 0, FIELD_BOT_Y);
+        tillGrad.addColorStop(0, '#593318');
+        tillGrad.addColorStop(0.5, '#4a2912');
+        tillGrad.addColorStop(1, '#3b1f0c');
+        ctx.fillStyle = tillGrad;
+        ctx.fillRect(minX, fillTopY, plotSpanW, FIELD_BOT_Y - fillTopY + 6);
+
+        // Puffy, cushioned 3D furrow mounds ("ふかふか感") across the tilled area!
+        const numRows = 13;
+        for (let r = 0; r < numRows; r++) {
+          const v = (r + 0.5) / numRows;
+          if (v < fillStartV - 0.03) continue;
+          const py = lerp(FIELD_TOP_Y, FIELD_BOT_Y, v);
+          const lx = getRidgeXAtDepth(p, v);
+          const rx = getRidgeXAtDepth(p + 1, v);
+          const rowW = rx - lx;
+          const puffH = lerp(6, 19, v);
+          const bumps = 5;
+
+          // Deep shadow under fluffy ridge
+          ctx.fillStyle = '#2a1507';
+          for (let b = 0; b < bumps; b++) {
+            const bx = lx + ((b + 0.5) / bumps) * rowW;
+            const bw = (rowW / bumps) * 0.68;
+            ctx.beginPath();
+            ctx.ellipse(bx, py + puffH * 0.36, bw, puffH * 0.56, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Plump medium-brown fluffy soil cushion
+          ctx.fillStyle = '#6e4120';
+          for (let b = 0; b < bumps; b++) {
+            const bx = lx + ((b + 0.5) / bumps) * rowW;
+            const bw = (rowW / bumps) * 0.66;
+            ctx.beginPath();
+            ctx.ellipse(bx, py, bw, puffH * 0.58, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Soft aerated crumb highlights on top of each mound
+          ctx.fillStyle = '#8c562e';
+          for (let b = 0; b < bumps; b++) {
+            const bx = lx + ((b + 0.46) / bumps) * rowW;
+            const bw = (rowW / bumps) * 0.42;
+            ctx.beginPath();
+            ctx.ellipse(bx, py - puffH * 0.18, bw, puffH * 0.28, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+
+      // --- C) Chained Spilled Fluffy Soil Mounds along Left Edge of Next Plot! ---
+      if (plot.overflowMounds.length > 0 && plot.waterFilled < 0.2) {
+        for (const m of plot.overflowMounds) {
+          const py = lerp(FIELD_TOP_Y, FIELD_BOT_Y, m.v);
+          const lx = getRidgeXAtDepth(p, m.v);
+          const rx = getRidgeXAtDepth(p + 1, m.v);
+          const mx = lerp(lx, rx, m.u);
+          const mr = m.r * (0.55 + m.v * 0.75);
+
+          ctx.fillStyle = '#3b1f0c';
+          ctx.beginPath();
+          ctx.ellipse(mx, py + 3, mr * 1.25, mr * 0.78, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#6e4120';
+          ctx.beginPath();
+          ctx.ellipse(mx, py, mr * 1.15, mr * 0.72, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#915a31';
+          ctx.beginPath();
+          ctx.ellipse(mx - mr * 0.2, py - mr * 0.18, mr * 0.55, mr * 0.35, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // --- D) Flooded Paddy Water & Crystal Sky/Sunset Mirror Reflection! ---
+      if (plot.waterFilled > 0.01) {
+        const waterBottomY = lerp(FIELD_TOP_Y, FIELD_BOT_Y, plot.waterFilled);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(minX, FIELD_TOP_Y, plotSpanW, waterBottomY - FIELD_TOP_Y + 4);
+        ctx.clip();
+
+        const flat = plot.leveled;
+
+        // Blend from muddy rippled water (flat=0) -> vivid mirror reflection of actual sky (flat=1)!
+        const mudTop = [110, 128, 134];
+        const mudBot = [122, 102, 84];
+        // Boost sky reflection saturation so watered/leveled plots gleam unmistakably!
+        const refTop = lerpRGBArray(mudTop, pal.lowArr, 0.35 + flat * 0.65);
+        const refMid = lerpRGBArray(mudBot, pal.midArr, 0.3 + flat * 0.7);
+        const refBot = lerpRGBArray(mudBot, pal.topArr, 0.25 + flat * 0.72);
+
+        const wGrad = ctx.createLinearGradient(0, FIELD_TOP_Y, 0, FIELD_BOT_Y);
+        wGrad.addColorStop(0, rgbStr(refTop));
+        wGrad.addColorStop(0.48, rgbStr(refMid));
+        wGrad.addColorStop(1, rgbStr(refBot));
+        ctx.fillStyle = wGrad;
+        ctx.fillRect(minX, FIELD_TOP_Y, plotSpanW, FIELD_BOT_Y - FIELD_TOP_Y);
+
+        // Before Harrow finishes: choppy muddy soil ripples poking through water
+        if (flat < 0.95) {
+          ctx.strokeStyle = `rgba(78, 54, 34, ${(1 - flat) * 0.55})`;
+          ctx.lineWidth = 3;
+          for (let r = 1; r <= 9; r++) {
+            const v = r / 10;
+            const wy = lerp(FIELD_TOP_Y, FIELD_BOT_Y, v) + Math.sin(state.time * 4.5 + r + p) * 3 * (1 - flat);
+            const lx = getRidgeXAtDepth(p, v);
+            const rx = getRidgeXAtDepth(p + 1, v);
+            ctx.beginPath();
+            ctx.moveTo(lx + 8, wy);
+            ctx.quadraticCurveTo((lx + rx) * 0.5, wy + 5 * (1 - flat), rx - 8, wy - 2);
+            ctx.stroke();
+          }
+        }
+
+        // Mirror Reflection of Clouds, Sky Shimmer, Setting Sun & Birds on leveled water!
+        if (flat > 0.06) {
+          ctx.save();
+          ctx.globalAlpha = 0.25 + flat * 0.72;
+
+          // Reflected drifting clouds across ALL leveled plots!
+          ctx.fillStyle = pal.cloud;
+          for (const cl of state.clouds) {
+            const refY = FIELD_TOP_Y + 45 + (140 - cl.y) * 1.45;
+            ctx.save();
+            ctx.globalAlpha *= 0.55;
+            ctx.beginPath();
+            ctx.ellipse(cl.x + 20, refY, 56 * cl.s, 15 * cl.s, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+
+          // Glowing Sunset Reflection Path across the mirror paddy water!
+          const sunGlowStrength = Math.max(0.35, Math.min(1, (state.skyStage - 1.2) * 0.65));
+          const sunRefY = FIELD_TOP_Y + 95;
+          const sg = ctx.createRadialGradient(sun.x, sunRefY, 12, sun.x, sunRefY + 60, 420);
+          sg.addColorStop(0, `rgba(255, 250, 185, ${0.95 * sunGlowStrength})`);
+          sg.addColorStop(0.32, `rgba(255, 176, 76, ${0.68 * sunGlowStrength})`);
+          sg.addColorStop(0.7, `rgba(255, 108, 68, ${0.32 * sunGlowStrength})`);
+          sg.addColorStop(1, 'rgba(255, 90, 65, 0)');
+          ctx.fillStyle = sg;
+          ctx.fillRect(minX, FIELD_TOP_Y, plotSpanW, FIELD_BOT_Y - FIELD_TOP_Y);
+
+          // Shimmering reflected sun disk & golden water ribbons
+          ctx.fillStyle = 'rgba(255, 248, 192, 0.88)';
+          for (let k = 0; k < 9; k++) {
+            const sy = FIELD_TOP_Y + 34 + k * 24;
+            const waveX = Math.sin(state.time * 4.2 + k * 1.1) * 8;
+            const sw = Math.sin(((k + 0.6) / 9) * Math.PI) * (76 + (state.skyStage - 1.5) * 28);
+            if (sw > 4) {
+              ctx.beginPath();
+              ctx.ellipse(sun.x + waveX, sy, sw, 5.5 + k * 0.4, 0, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+
+          // crisp sky-mirror sparkle lines on each plot
+          ctx.strokeStyle = 'rgba(255, 252, 230, 0.55)';
+          ctx.lineWidth = 2.2;
+          for (let k = 1; k <= 5; k++) {
+            const v = k / 6;
+            const sy = lerp(FIELD_TOP_Y, FIELD_BOT_Y, v);
+            const lx = getRidgeXAtDepth(p, v);
+            const rx = getRidgeXAtDepth(p + 1, v);
+            const mid = lerp(lx, rx, 0.5) + Math.sin(state.time * 3 + k + p) * 12;
+            ctx.beginPath();
+            ctx.moveTo(mid - 26, sy);
+            ctx.lineTo(mid + 26, sy);
+            ctx.stroke();
+          }
+
+          // Reflected flying seed birds in Finale!
+          if (state.phase === 'FINALE') {
+            ctx.strokeStyle = 'rgba(255, 250, 235, 0.72)';
+            ctx.lineWidth = 3;
+            for (const b of state.birds) {
+              const wing = Math.sin(b.wingPhase) * 9;
+              const by = FIELD_TOP_Y + 40 + (175 - b.y) * 1.5;
+              ctx.beginPath();
+              ctx.moveTo(b.x - 18, by - wing * 0.45);
+              ctx.quadraticCurveTo(b.x - 6, by + 5, b.x, by);
+              ctx.quadraticCurveTo(b.x + 6, by + 5, b.x + 18, by - wing * 0.45);
+              ctx.stroke();
+            }
+          }
+
+          ctx.restore();
+        }
+
+        ctx.restore();
+      }
+
+      // --- E) Cute Green Sprouts emerging across all 6 plots in Finale! ---
+      if (plot.sproutGrow > 0.02) {
+        const g = plot.sproutGrow;
+        for (let r = 1; r <= 6; r++) {
+          const v = r / 7;
+          const py = lerp(FIELD_TOP_Y, FIELD_BOT_Y, v);
+          const lx = getRidgeXAtDepth(p, v);
+          const rx = getRidgeXAtDepth(p + 1, v);
+          const cols = 3;
+          for (let c = 0; c < cols; c++) {
+            const sx = lerp(lx, rx, (c + 0.5) / cols);
+            const sh = lerp(10, 24, v) * g;
+            ctx.strokeStyle = '#64f04d';
+            ctx.lineWidth = lerp(2, 3.8, v);
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(sx, py);
+            ctx.quadraticCurveTo(sx - 7 * g, py - sh * 0.7, sx - 11 * g, py - sh);
+            ctx.moveTo(sx, py);
+            ctx.quadraticCurveTo(sx + 7 * g, py - sh * 0.7, sx + 10 * g, py - sh * 0.92);
+            ctx.stroke();
+          }
+        }
+      }
+
+      ctx.restore();
+    }
+
+    // Draw the 7 grassy raised divider ridges (aze) between the 6 plots so every plot boundary is super clear!
+    for (let i = 0; i <= NUM_PLOTS; i++) {
+      ctx.save();
+      ctx.beginPath();
+      const steps = 10;
+      for (let s = 0; s <= steps; s++) {
+        const v = s / steps;
+        const w = lerp(3.5, 11, v);
+        const x = getRidgeXAtDepth(i, v) - w;
+        const y = lerp(FIELD_TOP_Y, FIELD_BOT_Y, v);
+        if (s === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      for (let s = steps; s >= 0; s--) {
+        const v = s / steps;
+        const w = lerp(3.5, 11, v);
+        const x = getRidgeXAtDepth(i, v) + w;
+        const y = lerp(FIELD_TOP_Y, FIELD_BOT_Y, v);
+        ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = state.skyStage > 2.0 ? '#5c7834' : '#6cb83e';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(38, 62, 18, 0.55)';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Bamboo Water Sluice Gate on left horizon ridge (gushes water in evening!)
+    drawWaterSluice(72, FIELD_TOP_Y + 8);
+
+    // Water ripples
+    for (const rp of state.ripples) {
+      ctx.strokeStyle = `rgba(255, 248, 220, ${rp.alpha})`;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.ellipse(rp.x, rp.y, rp.r, rp.r * 0.38, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  function drawWaterSluice(x, y) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = '#6e4b2c';
+    ctx.fillRect(-26, -18, 9, 34);
+    ctx.fillRect(12, -18, 9, 34);
+    ctx.fillRect(-30, -22, 56, 8);
+
+    ctx.fillStyle = '#7da846';
+    ctx.beginPath();
+    ctx.moveTo(-18, 2);
+    ctx.lineTo(28, 13);
+    ctx.lineTo(24, 24);
+    ctx.lineTo(-22, 13);
+    ctx.closePath();
+    ctx.fill();
+
+    if (state.phase === 'WATERING' || state.phase === 'LEVELING' || state.phase === 'FINALE') {
+      ctx.globalAlpha = state.phase === 'WATERING' ? 0.95 : 0.45;
+      ctx.fillStyle = state.skyStage > 2.2 ? '#ffd28a' : '#8ce2ff';
+      ctx.beginPath();
+      ctx.moveTo(25, 15);
+      ctx.quadraticCurveTo(55, 24, 64 + Math.sin(state.time * 14) * 5, 65);
+      ctx.lineTo(36, 65);
+      ctx.quadraticCurveTo(36, 35, 20, 23);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 3. Giant Close-Up Rear-View Tractor (>= 60% of Screen!)
+  // Open ROPS arch lets the sun, sky & center plots shine right through!
+  // =========================================================
+  function drawTractorRear() {
+    const chugY = Math.sin(state.time * (18 + state.throttle * 28)) * (0.8 + state.throttle * 2.2);
+    const shakeX = state.wrongToolShake > 0 ? Math.sin(state.time * 42) * 6 * state.wrongToolShake : 0;
+
+    ctx.save();
+    ctx.translate(shakeX, chugY);
+
+    // Tractor ground shadow
+    ctx.fillStyle = 'rgba(20, 14, 8, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(600, 514, 415, 36, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 1) Exhaust Stack & Puffs
+    drawExhaustPipe(392, 62);
+
+    // 2) Wide Open ROPS Safety Arch & Seat (frames the setting sun & plots!)
+    drawCabAndROPS();
+
+    // 3) Giant Left & Right Rear Tires with Rotating 3D Chevron Lugs (Outer span X=170..1030 = 860px = 71.6% width!)
+    drawGiantRearTire(250, 366, true);
+    drawGiantRearTire(950, 366, false);
+
+    // 4) Heavy Cast-Iron Rear Axle, Differential & Hydraulic Case
+    drawRearAxleAndTransmission();
+
+    // 5) Red Steel Fenders & Tail Lamps
+    drawRearFendersAndLights();
+
+    // 6) Spinning Splined PTO Shaft & Detailed 3-Point Hitch Arms
+    drawPTOAndUpperHitch();
+
+    ctx.restore();
+  }
+
+  function drawExhaustPipe(mx, my) {
+    for (const ep of state.exhaustPuffs) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, ep.life * 0.74);
+      if (ep.star) {
+        ctx.fillStyle = '#ffe44d';
+        drawStarShape(ep.x, ep.y, ep.r, ep.r * 0.48, 5);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = state.throttle > 0.3 ? '#8e98a2' : '#d8e0e8';
+        ctx.beginPath();
+        ctx.arc(ep.x, ep.y, ep.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    ctx.fillStyle = '#292d32';
+    roundRectPath(mx - 10, my + 8, 20, 152, 6);
+    ctx.fill();
+    roundRectPath(mx - 18, my + 54, 36, 84, 9);
+    ctx.fill();
+
+    const flapAngle = -0.18 - state.throttle * 0.65 - Math.abs(Math.sin(state.time * 16)) * 0.12;
+    ctx.save();
+    ctx.translate(mx + 9, my + 8);
+    ctx.rotate(flapAngle);
+    ctx.fillStyle = '#606872';
+    ctx.fillRect(-24, -5, 28, 5.5);
+    ctx.restore();
+  }
+
+  function drawCabAndROPS() {
+    // Compact lower seat back so open ROPS window (Y=58..215) leaves full view of sun & horizon plots!
+    ctx.strokeStyle = '#23272c';
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.ellipse(600, 198, 42, 14, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = '#25292e';
+    roundRectPath(526, 188, 148, 86, 20);
+    ctx.fill();
+    ctx.strokeStyle = '#3f464f';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    // Reflective warning triangle on seat back
+    ctx.fillStyle = '#ff701f';
+    ctx.strokeStyle = '#d91e1e';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(600, 206);
+    ctx.lineTo(623, 246);
+    ctx.lineTo(577, 246);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Wide Open ROPS Safety Arch (X=414..786, Y=46..285)
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#1e2227';
+    ctx.lineWidth = 24;
+    ctx.beginPath();
+    ctx.moveTo(418, 286);
+    ctx.lineTo(428, 68);
+    ctx.arcTo(428, 46, 456, 46, 22);
+    ctx.lineTo(744, 46);
+    ctx.arcTo(772, 46, 772, 68, 22);
+    ctx.lineTo(782, 286);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#404852';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(422, 280);
+    ctx.lineTo(432, 70);
+    ctx.lineTo(768, 70);
+    ctx.lineTo(778, 280);
+    ctx.stroke();
+
+    // Red Canopy Roof Visor
+    ctx.fillStyle = '#dc2626';
+    roundRectPath(402, 32, 396, 24, 10);
+    ctx.fill();
+    ctx.fillStyle = '#9e1717';
+    ctx.fillRect(412, 49, 376, 7);
+  }
+
+  function drawGiantRearTire(cx, cy, isLeft) {
+    const tw = 162;
+    const th = 296;
+    const x = cx - tw * 0.5;
+    const y = cy - th * 0.5;
+
+    ctx.save();
+
+    // Yellow steel inner wheel dish & 8 lug bolts
+    const rimOffset = isLeft ? 48 : -48;
+    ctx.fillStyle = '#e5ab17';
+    ctx.beginPath();
+    ctx.ellipse(cx + rimOffset, cy, 42, 96, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#b8820a';
+    ctx.beginPath();
+    ctx.ellipse(cx + rimOffset * 0.9, cy, 25, 60, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#383d44';
+    for (let b = 0; b < 8; b++) {
+      const ba = (b / 8) * Math.PI * 2 + state.wheelAngle;
+      ctx.beginPath();
+      ctx.arc(cx + rimOffset * 0.92 + Math.cos(ba) * 15, cy + Math.sin(ba) * 39, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Heavy rubber tire carcass
+    roundRectPath(x, y, tw, th, 34);
+    const tGrad = ctx.createLinearGradient(x, y, x + tw, y);
+    tGrad.addColorStop(0, '#1c1f23');
+    tGrad.addColorStop(0.25, '#30363d');
+    tGrad.addColorStop(0.75, '#2b3036');
+    tGrad.addColorStop(1, '#181b1f');
+    ctx.fillStyle = tGrad;
+    ctx.fill();
+
+    // 3D Rotating Agricultural V-Chevron Tread Lugs
+    ctx.save();
+    roundRectPath(x, y, tw, th, 34);
+    ctx.clip();
+
+    const numLugPairs = 10;
+    for (let i = 0; i < numLugPairs; i++) {
+      const raw = ((i / numLugPairs) - (state.wheelAngle / (Math.PI * 2))) % 1;
+      const norm = raw < 0 ? raw + 1 : raw;
+      const upTheta = (0.5 - norm) * Math.PI;
+      const lugY = cy - Math.sin(upTheta) * (th * 0.49);
+      const depthScale = Math.cos(upTheta);
+
+      if (depthScale > 0.05) {
+        const lugH = 16 * depthScale;
+        const vTilt = 17 * depthScale;
+        const mudCol = '#4a3c30';
+
+        // Left chevron lug
+        ctx.fillStyle = '#131619';
+        ctx.beginPath();
+        ctx.moveTo(x + 6, lugY + vTilt + 4);
+        ctx.lineTo(cx - 4, lugY + 4);
+        ctx.lineTo(cx - 4, lugY + lugH + 4);
+        ctx.lineTo(x + 6, lugY + vTilt + lugH + 4);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = i % 2 === 0 ? '#3e444d' : mudCol;
+        ctx.beginPath();
+        ctx.moveTo(x + 6, lugY + vTilt);
+        ctx.lineTo(cx - 4, lugY);
+        ctx.lineTo(cx - 4, lugY + lugH);
+        ctx.lineTo(x + 6, lugY + vTilt + lugH);
+        ctx.closePath();
+        ctx.fill();
+
+        // Right staggered chevron lug
+        const stagY = lugY + 12 * depthScale;
+        ctx.fillStyle = '#131619';
+        ctx.beginPath();
+        ctx.moveTo(cx + 4, stagY + 4);
+        ctx.lineTo(x + tw - 6, stagY + vTilt + 4);
+        ctx.lineTo(x + tw - 6, stagY + vTilt + lugH + 4);
+        ctx.lineTo(cx + 4, stagY + lugH + 4);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = i % 2 === 1 ? '#3e444d' : mudCol;
+        ctx.beginPath();
+        ctx.moveTo(cx + 4, stagY);
+        ctx.lineTo(x + tw - 6, stagY + vTilt);
+        ctx.lineTo(x + tw - 6, stagY + vTilt + lugH);
+        ctx.lineTo(cx + 4, stagY + lugH);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+
+    roundRectPath(x, y, tw, th, 34);
+    ctx.strokeStyle = '#111316';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawRearAxleAndTransmission() {
+    // Rear axle housings spanning to wheels
+    ctx.fillStyle = '#363c44';
+    ctx.fillRect(325, 342, 550, 52);
+    ctx.fillStyle = '#252a30';
+    ctx.fillRect(325, 376, 550, 18);
+
+    // Central cast-iron differential & hydraulic rockshaft case
+    ctx.fillStyle = '#414852';
+    roundRectPath(488, 282, 224, 162, 18);
+    ctx.fill();
+    ctx.strokeStyle = '#23282e';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // Casting ribs
+    ctx.fillStyle = '#2e343b';
+    for (let r = 0; r < 4; r++) {
+      ctx.fillRect(510 + r * 52, 298, 12, 126);
+    }
+
+    // Hydraulic sight glass
+    ctx.fillStyle = '#e2ecf5';
+    ctx.beginPath();
+    ctx.arc(676, 336, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#df8d18';
+    ctx.beginPath();
+    ctx.arc(676, 338, 7.5, 0, Math.PI);
+    ctx.fill();
+
+    // Red rear hydraulic hood deck
+    const rGrad = ctx.createLinearGradient(440, 256, 760, 306);
+    rGrad.addColorStop(0, '#c91e1e');
+    rGrad.addColorStop(0.5, '#eb342a');
+    rGrad.addColorStop(1, '#b31818');
+    ctx.fillStyle = rGrad;
+    roundRectPath(446, 256, 308, 46, 14);
+    ctx.fill();
+    ctx.strokeStyle = '#7c1010';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+  }
+
+  function drawRearFendersAndLights() {
+    const isEvening = state.skyStage > 1.85;
+
+    for (const side of [-1, 1]) {
+      const fx = side < 0 ? 166 : 854;
+      const fw = 180;
+
+      ctx.fillStyle = '#8c1414';
+      roundRectPath(side < 0 ? 324 : 822, 228, 54, 114, 8);
+      ctx.fill();
+
+      const fGrad = ctx.createLinearGradient(fx, 198, fx, 290);
+      fGrad.addColorStop(0, '#f23c30');
+      fGrad.addColorStop(0.6, '#d4221d');
+      fGrad.addColorStop(1, '#961411');
+      ctx.fillStyle = fGrad;
+      roundRectPath(fx, 200, fw, 82, 20);
+      ctx.fill();
+      ctx.strokeStyle = '#6e0e0c';
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+
+      // Tail lamps
+      const lx = fx + (side < 0 ? 24 : 62);
+      const ly = 222;
+      ctx.fillStyle = '#1e2228';
+      roundRectPath(lx, ly, 94, 40, 11);
+      ctx.fill();
+
+      const redX = side < 0 ? lx + 66 : lx + 28;
+      const ambX = side < 0 ? lx + 28 : lx + 66;
+
+      if (isEvening) {
+        const tg = ctx.createRadialGradient(redX, ly + 20, 4, redX, ly + 20, 42);
+        tg.addColorStop(0, 'rgba(255, 72, 52, 0.9)');
+        tg.addColorStop(1, 'rgba(255, 40, 20, 0)');
+        ctx.fillStyle = tg;
+        ctx.beginPath();
+        ctx.arc(redX, ly + 20, 42, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = isEvening ? '#ff4f3d' : '#ba1e18';
+      ctx.beginPath();
+      ctx.arc(redX, ly + 20, 13, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#f79f1b';
+      ctx.beginPath();
+      ctx.arc(ambX, ly + 20, 13, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawPTOAndUpperHitch() {
+    const liftOffset = (1 - state.liftHeight) * 22;
+    const ptoX = 600;
+    const ptoY = 392;
+
+    // Yellow PTO Safety Master Shield
+    ctx.fillStyle = '#e8ac17';
+    ctx.strokeStyle = '#8c6306';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(ptoX, ptoY, 38, Math.PI, 0);
+    ctx.lineTo(ptoX + 38, ptoY + 13);
+    ctx.lineTo(ptoX - 38, ptoY + 13);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#1a1e23';
+    ctx.beginPath();
+    ctx.arc(ptoX, ptoY + 4, 26, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 6-Spline Rotating Steel PTO Shaft
+    ctx.save();
+    ctx.translate(ptoX, ptoY + 4);
+    ctx.rotate(state.ptoAngle);
+    ctx.fillStyle = '#cad5e0';
+    for (let s = 0; s < 6; s++) {
+      ctx.save();
+      ctx.rotate((s * Math.PI) / 3);
+      ctx.fillRect(-4.5, -19, 9, 38);
+      ctx.restore();
+    }
+    ctx.fillStyle = '#8e9ba8';
+    ctx.beginPath();
+    ctx.arc(0, 0, 13, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#434b54';
+    ctx.beginPath();
+    ctx.arc(0, 0, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Upper Hydraulic Lift Arms & Vertical Lift Rods
+    for (const side of [-1, 1]) {
+      const baseX = 600 + side * 82;
+      const baseY = 296;
+      const tipX = 600 + side * 140;
+      const tipY = 322 + liftOffset * 0.65;
+      const lowX = 600 + side * 156;
+      const lowY = 462 + liftOffset;
+
+      ctx.strokeStyle = '#24292f';
+      ctx.lineWidth = 19;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(baseX, baseY);
+      ctx.lineTo(tipX, tipY);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#5c6773';
+      ctx.lineWidth = 11;
+      ctx.beginPath();
+      ctx.moveTo(baseX, baseY);
+      ctx.lineTo(tipX, tipY);
+      ctx.stroke();
+
+      // Vertical lift rod
+      ctx.strokeStyle = '#2b3138';
+      ctx.lineWidth = 12;
+      ctx.beginPath();
+      ctx.moveTo(tipX, tipY);
+      ctx.lineTo(lowX, lowY);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#9eaab8';
+      ctx.lineWidth = 6.5;
+      ctx.beginPath();
+      ctx.moveTo(tipX, tipY);
+      ctx.lineTo(lowX, lowY);
+      ctx.stroke();
+
+      ctx.fillStyle = '#edc026';
+      ctx.beginPath();
+      ctx.arc(tipX, tipY, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Sway chains & Heavy Lower Draft Links
+      ctx.strokeStyle = '#7e8894';
+      ctx.lineWidth = 3.8;
+      for (let c = 0; c < 5; c++) {
+        const cx = lerp(600 + side * 176, lowX, c / 4);
+        const cy = lerp(418, lowY - 4, c / 4);
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, 6, 3.5, side * 0.4, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = '#1f2328';
+      ctx.lineWidth = 21;
+      ctx.beginPath();
+      ctx.moveTo(600 + side * 98, 430);
+      ctx.lineTo(lowX, lowY);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#6c7785';
+      ctx.lineWidth = 13;
+      ctx.beginPath();
+      ctx.moveTo(600 + side * 98, 430);
+      ctx.lineTo(lowX, lowY);
+      ctx.stroke();
+
+      // Quick-Hitch Hook Socket
+      ctx.fillStyle = '#3a414a';
+      roundRectPath(lowX - 16, lowY - 15, 32, 28, 8);
+      ctx.fill();
+      ctx.fillStyle = '#d4dde8';
+      ctx.beginPath();
+      ctx.arc(lowX, lowY, 8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Center Top-Link Bracket
+    ctx.fillStyle = '#2c323a';
+    roundRectPath(580, 304, 40, 42, 8);
+    ctx.fill();
+    ctx.fillStyle = '#eab61a';
+    ctx.beginPath();
+    ctx.arc(600, 324, 7.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Glowing Hitch Drop-Zone Ring when unattached or dragging!
+    if (!state.attached || (state.dragging && !state.dragging.fromHitch)) {
+      const nearDrag = state.dragging && (state.dragging.y < 575 || dist(state.dragging.x, state.dragging.y, HITCH_POS.x, HITCH_POS.y) < 215);
+      const pulse = 0.55 + Math.sin(state.time * 6) * 0.32;
+      ctx.strokeStyle = nearDrag ? 'rgba(95, 255, 125, 0.96)' : `rgba(255, 234, 86, ${pulse})`;
+      ctx.lineWidth = nearDrag ? 8 : 5.5;
+      ctx.setLineDash([15, 10]);
+      ctx.beginPath();
+      ctx.ellipse(HITCH_POS.x, HITCH_POS.y + 18, nearDrag ? 235 : 210, nearDrag ? 70 : 60, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  function drawConnectedHitchHardware() {
+    if (!state.attached) return;
+    const liftOffset = (1 - state.liftHeight) * 22;
+    const pinLift = state.lockPinAnim * 22;
+
+    const ptoTopY = 396;
+    const ptoBotY = 440 + liftOffset;
+
+    // Spinning Universal-Joint PTO Driveshaft
+    ctx.strokeStyle = '#23282e';
+    ctx.lineWidth = 22;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(600, ptoTopY);
+    ctx.lineTo(600, ptoBotY);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#b4c0cc';
+    ctx.lineWidth = 14;
+    ctx.beginPath();
+    ctx.moveTo(600, ptoTopY);
+    ctx.lineTo(600, ptoBotY);
+    ctx.stroke();
+
+    // Helical yellow rotation stripe on PTO shaft
+    ctx.strokeStyle = '#f2be22';
+    ctx.lineWidth = 4.8;
+    for (let k = -1; k <= 1; k++) {
+      const sy = lerp(ptoTopY + 5, ptoBotY - 5, (k + 1.5) / 3);
+      const sx = 600 + Math.sin(state.ptoAngle + k * 1.4) * 6;
+      ctx.beginPath();
+      ctx.moveTo(sx - 4, sy - 4);
+      ctx.lineTo(sx + 4, sy + 4);
+      ctx.stroke();
+    }
+
+    // Center Top-Link Turnbuckle Cylinder
+    const mastTopY = 392 + liftOffset;
+    ctx.strokeStyle = '#23282e';
+    ctx.lineWidth = 15;
+    ctx.beginPath();
+    ctx.moveTo(600, 324);
+    ctx.lineTo(600, mastTopY);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#e04826';
+    ctx.lineWidth = 9.5;
+    ctx.beginPath();
+    ctx.moveTo(600, 336);
+    ctx.lineTo(600, mastTopY - 10);
+    ctx.stroke();
+
+    // 3 Snap-Locking Hitch Pins (Left, Right, Top)
+    const pins = [
+      { x: 600 - 156, y: 462 + liftOffset - pinLift },
+      { x: 600 + 156, y: 462 + liftOffset - pinLift },
+      { x: 600, y: mastTopY - pinLift * 0.7 }
+    ];
+    for (const pn of pins) {
+      ctx.fillStyle = '#e8f0f8';
+      ctx.fillRect(pn.x - 4.5, pn.y - 14, 9, 22);
+      ctx.fillStyle = '#ff3b2f';
+      roundRectPath(pn.x - 12, pn.y - 22, 24, 10, 4);
+      ctx.fill();
+      ctx.strokeStyle = '#ffd43b';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(pn.x, pn.y + 6, 7.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  // =========================================================
+  // 4. ULTRA-LARGE ROTARY TILLER & DRIVE HARROW
+  // Full tractor-rear width (~680..750px!) with 24 big distinct individual blades!
+  // =========================================================
+  function drawRotaryImplement(cx, cy, scale, isAttached, spinAngle) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(scale, scale);
+
+    if (!isAttached) {
+      ctx.fillStyle = 'rgba(25, 16, 8, 0.22)';
+      ctx.beginPath();
+      ctx.ellipse(0, 82, 315, 24, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 1) Heavy 3-Point A-Frame Hitch Mast & Bevel Gearbox
+    ctx.strokeStyle = '#911611';
+    ctx.lineWidth = 15;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-156, -4);
+    ctx.lineTo(0, -84);
+    ctx.lineTo(156, -4);
+    ctx.stroke();
+
+    ctx.fillStyle = '#363e47';
+    roundRectPath(-40, -52, 80, 62, 12);
+    ctx.fill();
+    ctx.strokeStyle = '#1d2228';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    if (!isAttached) {
+      ctx.fillStyle = '#cad5e0';
+      ctx.beginPath();
+      ctx.arc(0, -24, 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#38404a';
+      ctx.beginPath();
+      ctx.arc(0, -24, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Top horizontal transmission bar (spans full 640px width!)
+    ctx.fillStyle = '#bd1e18';
+    roundRectPath(-316, -24, 632, 24, 8);
+    ctx.fill();
+
+    // 2) Cutaway High-Arch Red Steel Hood (leaves the entire 24-blade rotor wide open & visible!)
+    const hoodGrad = ctx.createLinearGradient(0, -18, 0, 18);
+    hoodGrad.addColorStop(0, '#f74636');
+    hoodGrad.addColorStop(0.6, '#d42319');
+    hoodGrad.addColorStop(1, '#8c130c');
+    ctx.fillStyle = hoodGrad;
+    roundRectPath(-326, -10, 652, 26, 10);
+    ctx.fill();
+    ctx.strokeStyle = '#630c07';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    // Dynamic Hinged Rear Cover Flap (raised high so all 24 big blades & flying clods show clearly!)
+    const flapLift = isAttached ? (6 + state.flapBounce * 15) : 4;
+    ctx.fillStyle = '#ad1b14';
+    ctx.beginPath();
+    ctx.moveTo(-314, 14);
+    ctx.lineTo(314, 14);
+    ctx.lineTo(322, 27 - flapLift * 0.55);
+    ctx.lineTo(-322, 27 - flapLift * 0.55);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#5c0b07';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Spring rods on hood
+    for (const sx of [-175, 175]) {
+      ctx.strokeStyle = '#d4dce6';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.moveTo(sx, -16);
+      ctx.lineTo(sx, 20 - flapLift * 0.4);
+      ctx.stroke();
+    }
+
+    // 3) THE 24 GIANT CURVED ROTARY BLADES (Nata-zume) & HEXAGONAL ROTOR AXLE!
+    const rotorY = 48;
+
+    // Back-half blades (behind rotor shaft)
+    drawRotaryTinesHalf(rotorY, spinAngle, false);
+
+    // Thick heavy steel rotor shaft (spans -310..+310 = 620px!)
+    const shaftGrad = ctx.createLinearGradient(0, rotorY - 13, 0, rotorY + 13);
+    shaftGrad.addColorStop(0, '#8d99a6');
+    shaftGrad.addColorStop(0.38, '#e6eef7');
+    shaftGrad.addColorStop(1, '#444d57');
+    ctx.fillStyle = shaftGrad;
+    ctx.fillRect(-310, rotorY - 12, 620, 24);
+    ctx.strokeStyle = '#22272c';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(-310, rotorY - 12, 620, 24);
+
+    // 8 Heavy Flange Disks with Dual Mounting Bolts
+    for (let f = 0; f < 8; f++) {
+      const fx = -266 + (f / 7) * 532;
+      ctx.fillStyle = '#58626e';
+      roundRectPath(fx - 7, rotorY - 23, 14, 46, 4);
+      ctx.fill();
+      ctx.strokeStyle = '#22272c';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Silver flange bolts
+      ctx.fillStyle = '#e3ebf2';
+      ctx.beginPath();
+      ctx.arc(fx, rotorY - 12, 2.8, 0, Math.PI * 2);
+      ctx.arc(fx, rotorY + 12, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Front-half blades (whipping down & forward in crisp close-up!)
+    drawRotaryTinesHalf(rotorY, spinAngle, true);
+
+    // 4) Left Chain-Drive Case & Right End-Bearing Plate
+    ctx.fillStyle = '#cf241b';
+    roundRectPath(-338, -12, 28, 86, 11);
+    ctx.fill();
+    ctx.strokeStyle = '#630c07';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.fillStyle = '#bd1f17';
+    roundRectPath(310, -10, 24, 80, 9);
+    ctx.fill();
+    ctx.stroke();
+
+    // Hitch coupling pins
+    for (const hx of [-156, 156]) {
+      ctx.fillStyle = '#e2eaf2';
+      ctx.fillRect(hx - 15, -10, 30, 12);
+    }
+
+    ctx.restore();
+  }
+
+  function drawRotaryTinesHalf(rotorY, spinAngle, frontHalf) {
+    const bladeRadius = 60; // 120px swing diameter — huge, chunky, unmistakable individual blades!
+    for (let i = 0; i < state.tines.length; i++) {
+      const t = state.tines[i];
+      const theta = spinAngle + t.angleOffset;
+      const depth = Math.cos(theta);
+      if (frontHalf ? depth < 0 : depth >= 0) continue;
+
+      const sinT = Math.sin(theta);
+      const tipY = rotorY + sinT * bladeRadius;
+      const midY = rotorY + sinT * (bladeRadius * 0.55);
+      const bendX = t.fx + t.curveDir * (19 + Math.abs(depth) * 11);
+      const tipX = t.fx + t.curveDir * (32 + depth * 7);
+
+      ctx.save();
+
+      // Blade holder socket at flange
+      ctx.fillStyle = depth >= 0 ? '#454e57' : '#2c3138';
+      ctx.fillRect(t.fx - 5.5, rotorY - 8, 11, 16);
+
+      // Thick Curved Forged Steel Tine (1-by-1 drawn with bold silhouette!)
+      ctx.beginPath();
+      ctx.moveTo(t.fx - 5.5, rotorY);
+      ctx.quadraticCurveTo(bendX - 6, midY, tipX, tipY);
+      ctx.quadraticCurveTo(bendX + 7, midY + 6 * sinT, t.fx + 5.5, rotorY);
+      ctx.closePath();
+
+      ctx.fillStyle = depth >= 0 ? '#d8e2ec' : '#7a8591';
+      ctx.fill();
+      ctx.strokeStyle = depth >= 0 ? '#23282e' : '#1b1f24';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      // Bright gleaming silver sharpened cutting edge
+      if (depth > 0.1) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(bendX - 1, midY);
+        ctx.lineTo(tipX, tipY);
+        ctx.stroke();
+      }
+
+      // Rich soil smudge on blade tip when biting through earth
+      if (sinT > 0.5 && (state.phase === 'TILLING')) {
+        ctx.fillStyle = 'rgba(78, 44, 18, 0.8)';
+        ctx.beginPath();
+        ctx.arc(tipX, tipY, 5.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+  }
+
+  function drawHarrowImplement(cx, cy, scale, isAttached, spinAngle) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(scale, scale);
+
+    if (!isAttached) {
+      ctx.fillStyle = 'rgba(25, 16, 8, 0.22)';
+      ctx.beginPath();
+      ctx.ellipse(0, 82, 345, 24, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 1) Blue 3-Point Hitch A-Frame Mast & Gearbox
+    ctx.strokeStyle = '#135c94';
+    ctx.lineWidth = 14;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-156, -4);
+    ctx.lineTo(0, -84);
+    ctx.lineTo(156, -4);
+    ctx.stroke();
+
+    ctx.fillStyle = '#36414d';
+    roundRectPath(-38, -52, 76, 60, 11);
+    ctx.fill();
+    ctx.strokeStyle = '#1c2229';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    if (!isAttached) {
+      ctx.fillStyle = '#cad5e0';
+      ctx.beginPath();
+      ctx.arc(0, -24, 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#36414d';
+      ctx.beginPath();
+      ctx.arc(0, -24, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Extra-Wide Paddy Drive Harrow Frame (730px wide!)
+    const bGrad = ctx.createLinearGradient(0, -20, 0, 18);
+    bGrad.addColorStop(0, '#29a8f2');
+    bGrad.addColorStop(0.6, '#1678c2');
+    bGrad.addColorStop(1, '#0d4d80');
+    ctx.fillStyle = bGrad;
+    roundRectPath(-358, -16, 716, 30, 9);
+    ctx.fill();
+    ctx.strokeStyle = '#093659';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Stainless splash deck
+    ctx.fillStyle = '#d5dfe8';
+    roundRectPath(-352, 8, 704, 16, 5);
+    ctx.fill();
+    ctx.strokeStyle = '#7c8a99';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Folding wing hinge brackets
+    for (const wx of [-205, 205]) {
+      ctx.fillStyle = '#135a91';
+      roundRectPath(wx - 11, -24, 22, 38, 5);
+      ctx.fill();
+      ctx.fillStyle = '#ffd43b';
+      ctx.beginPath();
+      ctx.arc(wx, -14, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 2) 24 High-Speed Puddling Blades!
+    const rotorY = 42;
+    ctx.fillStyle = '#9aa8b8';
+    ctx.fillRect(-344, rotorY - 7, 688, 14);
+
+    for (let i = 0; i < NUM_HARROW_TINES; i++) {
+      const fx = -326 + (i / (NUM_HARROW_TINES - 1)) * 652;
+      const theta = spinAngle + i * 0.85;
+      const sinT = Math.sin(theta);
+      const cosT = Math.cos(theta);
+      const tipY = rotorY + sinT * 38;
+      const tipX = fx + (i % 2 === 0 ? 10 : -10) * cosT;
+
+      ctx.strokeStyle = cosT >= 0 ? '#eef4fa' : '#6c7987';
+      ctx.lineWidth = 6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(fx, rotorY);
+      ctx.lineTo(tipX, tipY);
+      ctx.lineTo(tipX + (i % 2 === 0 ? 8 : -8), tipY - 4 * sinT);
+      ctx.stroke();
+    }
+
+    // 3) Bright Yellow Rear Water-Smoothing Float Board!
+    const floatY = 62 + (isAttached ? Math.sin(state.time * 14) * state.throttle * 2 : 0);
+
+    for (const sx of [-265, -95, 95, 265]) {
+      ctx.strokeStyle = '#7b8794';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.moveTo(sx, 20);
+      ctx.lineTo(sx, floatY);
+      ctx.stroke();
+    }
+
+    const fGrad = ctx.createLinearGradient(0, floatY - 6, 0, floatY + 16);
+    fGrad.addColorStop(0, '#ffe659');
+    fGrad.addColorStop(0.6, '#f5b816');
+    fGrad.addColorStop(1, '#bd8406');
+    ctx.fillStyle = fGrad;
+    roundRectPath(-354, floatY - 4, 708, 20, 8);
+    ctx.fill();
+    ctx.strokeStyle = '#7a5202';
+    ctx.lineWidth = 2.8;
+    ctx.stroke();
+
+    // Leveling comb ribs under yellow float
+    ctx.strokeStyle = '#d6970b';
+    ctx.lineWidth = 2.4;
+    for (let k = -332; k <= 332; k += 18) {
+      ctx.beginPath();
+      ctx.moveTo(k, floatY + 16);
+      ctx.lineTo(k, floatY + 22);
+      ctx.stroke();
+    }
+
+    // Side blue ski plates
+    for (const sx of [-364, 348]) {
+      ctx.fillStyle = '#1678c2';
+      roundRectPath(sx, -12, 16, 82, 6);
+      ctx.fill();
+    }
+
+    for (const hx of [-156, 156]) {
+      ctx.fillStyle = '#e2eaf2';
+      ctx.fillRect(hx - 15, -10, 30, 12);
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 5. Large Implement Storage Docks Near Bottom-Center!
+  // (Y = 586 .. 690, Left Dock X=398, Right Dock X=802)
+  // =========================================================
+  function drawCenterImplementDocks(bleedLeft, bleedRight) {
+    // Warm wooden/stone apron strip between field bottom (584) and dashboard (692)
+    const apronGrad = ctx.createLinearGradient(0, 584, 0, 694);
+    apronGrad.addColorStop(0, '#99c96b');
+    apronGrad.addColorStop(0.22, '#d8be8b');
+    apronGrad.addColorStop(1, '#c2a36b');
+    ctx.fillStyle = apronGrad;
+    ctx.fillRect(bleedLeft, 584, bleedRight - bleedLeft, 112);
+
+    const rec = getRecommendedTool();
+    const rotaryOnDock = state.attached !== 'rotary' && (!state.dragging || state.dragging.tool !== 'rotary');
+    const harrowOnDock = state.attached !== 'harrow' && (!state.dragging || state.dragging.tool !== 'harrow');
+
+    // Left Center Dock (Rotary Tiller Platform)
+    drawSingleDockPlatform(DOCK_ROTARY.x, DOCK_ROTARY.y, 368, 86, '#ff6b57', rec === 'rotary' && rotaryOnDock);
+    // Right Center Dock (Drive Harrow Platform)
+    drawSingleDockPlatform(DOCK_HARROW.x, DOCK_HARROW.y, 384, 86, '#38b6ff', rec === 'harrow' && harrowOnDock);
+
+    // Draw Large Parked Implements right near bottom-center so every tine & detail is visible!
+    if (rotaryOnDock) {
+      const bounce = rec === 'rotary' ? Math.abs(Math.sin(state.time * 4.5)) * -7 : 0;
+      drawRotaryImplement(DOCK_ROTARY.x, DOCK_ROTARY.y - 16 + bounce, 0.50, false, 0.35);
+    } else {
+      // Subtle ghost silhouette when rotary is mounted on tractor so return spot is obvious
+      ctx.fillStyle = 'rgba(180, 60, 45, 0.16)';
+      roundRectPath(DOCK_ROTARY.x - 145, DOCK_ROTARY.y - 14, 290, 32, 10);
+      ctx.fill();
+    }
+
+    if (harrowOnDock) {
+      const bounce = rec === 'harrow' ? Math.abs(Math.sin(state.time * 4.5)) * -7 : 0;
+      drawHarrowImplement(DOCK_HARROW.x, DOCK_HARROW.y - 16 + bounce, 0.47, false, 0.25);
+    } else {
+      ctx.fillStyle = 'rgba(35, 130, 200, 0.16)';
+      roundRectPath(DOCK_HARROW.x - 155, DOCK_HARROW.y - 14, 310, 32, 10);
+      ctx.fill();
+    }
+  }
+
+  function drawSingleDockPlatform(cx, cy, w, h, accentCol, highlight) {
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    if (highlight) {
+      const pulse = 0.6 + Math.sin(state.time * 5.5) * 0.35;
+      ctx.strokeStyle = `rgba(255, 238, 75, ${pulse})`;
+      ctx.lineWidth = 8;
+      roundRectPath(-w * 0.5 - 6, -h * 0.5 - 4, w + 12, h + 8, 22);
+      ctx.stroke();
+    }
+
+    // Bright clean timber platform deck
+    ctx.fillStyle = 'rgba(65, 42, 18, 0.22)';
+    roundRectPath(-w * 0.5 + 3, -h * 0.5 + 6, w, h, 18);
+    ctx.fill();
+
+    ctx.fillStyle = '#f5deb0';
+    roundRectPath(-w * 0.5, -h * 0.5, w, h, 18);
+    ctx.fill();
+    ctx.strokeStyle = '#b58448';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    // Plank slats & color-coded corner bumpers (Red for Rotary dock, Blue for Harrow dock)
+    ctx.strokeStyle = '#dfc189';
+    ctx.lineWidth = 2;
+    for (let p = -1; p <= 1; p++) {
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.44, p * 20);
+      ctx.lineTo(w * 0.44, p * 20);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = accentCol;
+    roundRectPath(-w * 0.5 + 8, -h * 0.5 + 8, 16, h - 16, 6);
+    ctx.fill();
+    roundRectPath(w * 0.5 - 24, -h * 0.5 + 8, 16, h - 16, 6);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 6. Particles: Big 3D Soil Clods, Water Splashes & Finale Birds
+  // =========================================================
+  function drawParticlesAndBirds() {
+    // 35..75 Big Chunky 3D Soil Clods!
+    for (const c of state.soilClods) {
+      ctx.save();
+      ctx.translate(c.x, c.y);
+      ctx.rotate(c.rot);
+      ctx.globalAlpha = Math.min(1, c.life * 1.2);
+
+      ctx.beginPath();
+      for (let v = 0; v < c.verts.length; v++) {
+        const pt = c.verts[v];
+        if (v === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      }
+      ctx.closePath();
+
+      ctx.fillStyle = c.shade > 0.45 ? '#5e381b' : '#422610';
+      ctx.fill();
+      ctx.strokeStyle = '#2b1708';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(156, 102, 56, 0.72)';
+      ctx.beginPath();
+      ctx.arc(-c.r * 0.24, -c.r * 0.24, c.r * 0.42, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    // Bright Water Splash Droplets
+    for (const w of state.waterDrops) {
+      ctx.save();
+      ctx.translate(w.x, w.y);
+      const isSunset = state.skyStage > 2.2;
+      ctx.fillStyle = isSunset ? 'rgba(255, 226, 155, 0.92)' : 'rgba(130, 224, 255, 0.92)';
+      ctx.beginPath();
+      ctx.arc(0, 0, w.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(-w.r * 0.3, -w.r * 0.3, w.r * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Golden Star Orbs flying into the Star Band
+    for (const o of state.starOrbs) {
+      const t = o.t;
+      const arcY = -Math.sin(t * Math.PI) * 90;
+      const ox = lerp(o.x, o.tx, t);
+      const oy = lerp(o.y, o.ty, t) + arcY;
+      ctx.save();
+      ctx.translate(ox, oy);
+      ctx.rotate(t * 7);
+      ctx.fillStyle = '#ffd426';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.8;
+      drawStarShape(0, 0, 13, 6, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Finale Seed-Sowing Birds & Golden Seeds
+    if (state.phase === 'FINALE') {
+      for (const s of state.fallingSeeds) {
+        ctx.save();
+        ctx.translate(s.x, s.y);
+        ctx.fillStyle = '#ffe34d';
+        ctx.strokeStyle = '#c4860a';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 4.5, 7, 0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+      for (const b of state.birds) {
+        drawSeedBird(b);
+      }
+    }
+  }
+
+  function drawSeedBird(b) {
+    ctx.save();
+    ctx.translate(b.x, b.y - b.hop * 18);
+    const wingY = Math.sin(b.wingPhase) * 17;
+
+    ctx.fillStyle = '#eef5fc';
+    ctx.beginPath();
+    ctx.moveTo(-4, -2);
+    ctx.quadraticCurveTo(-18, -15 - wingY * 0.8, -6, -4 - wingY);
+    ctx.quadraticCurveTo(6, -12 - wingY * 0.5, 6, -2);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 19, 11.5, -0.08, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-15, 0);
+    ctx.lineTo(-30, -7);
+    ctx.lineTo(-27, 5);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(16, -6, 9.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 128, 118, 0.6)';
+    ctx.beginPath();
+    ctx.arc(18, -3, 3.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#1d2229';
+    ctx.beginPath();
+    ctx.arc(19, -8, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#ff991f';
+    ctx.beginPath();
+    ctx.moveTo(25, -8);
+    ctx.lineTo(34, -5);
+    ctx.lineTo(25, -2);
+    ctx.closePath();
+    ctx.fill();
+
+    if (b.seedsDropped < 4) {
+      ctx.fillStyle = '#ffe14d';
+      ctx.beginPath();
+      ctx.ellipse(33, -2, 3.5, 5, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = '#f5f9ff';
+    ctx.strokeStyle = 'rgba(110, 130, 150, 0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-6, 0);
+    ctx.quadraticCurveTo(-14, -12 + wingY, 2, -2 + wingY * 1.15);
+    ctx.quadraticCurveTo(10, -4 + wingY * 0.6, 8, 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 7. BRIGHT Bottom Field Map Band & Giant Golden Star Band!
+  // - Bright cream/sunny dashboard (no dark muddy brown boxes!)
+  // - Finished plots turn vivid Meadow GREEN (tilled) & vivid Sky AQUA + Golden Sunset (harrowed)!
+  // - Extra-large gleaming GOLDEN STARS!
+  // =========================================================
+  function drawBrightBottomDashboard(bleedLeft, bleedRight) {
+    // Bright cheerful cream-wood dashboard bar (Y = 692 .. 800+)
+    const dashGrad = ctx.createLinearGradient(0, 692, 0, 804);
+    dashGrad.addColorStop(0, '#fff7df');
+    dashGrad.addColorStop(0.15, '#fbe8b8');
+    dashGrad.addColorStop(1, '#efd393');
+    ctx.fillStyle = dashGrad;
+    ctx.fillRect(bleedLeft, 692, bleedRight - bleedLeft, 160);
+
+    ctx.fillStyle = '#d49a4e';
+    ctx.fillRect(bleedLeft, 692, bleedRight - bleedLeft, 5);
+
+    // --- BAND 1: Bright 6-Plot Field Map Band (X = 20 .. 658, Y = 702 .. 790) ---
+    roundRectPath(20, 702, 638, 88, 18);
+    ctx.fillStyle = '#fffdf5';
+    ctx.fill();
+    ctx.strokeStyle = '#deb068';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    const tileW = 95;
+    const tileH = 70;
+    const gap = 8;
+    const startX = 34;
+    const tileY = 711;
+
+    for (let i = 0; i < NUM_PLOTS; i++) {
+      const pl = state.plots[i];
+      const tx = startX + i * (tileW + gap);
+      const bounce = state.mapTileBounce[i];
+
+      ctx.save();
+      ctx.translate(tx + tileW * 0.5, tileY + tileH * 0.5 - bounce * 10);
+      const sc = 1 + bounce * 0.15;
+      ctx.scale(sc, sc);
+
+      const rx = -tileW * 0.5;
+      const ry = -tileH * 0.5;
+
+      roundRectPath(rx, ry, tileW, tileH, 13);
+      ctx.save();
+      ctx.clip();
+
+      // 1. Untilled state: Bright sunny wheat-sand color (never dark brown!)
+      ctx.fillStyle = '#f5deb3';
+      ctx.fillRect(rx, ry, tileW, tileH);
+      ctx.fillStyle = '#e0c088';
+      ctx.beginPath();
+      ctx.arc(rx + 26, ry + 26, 4.5, 0, Math.PI * 2);
+      ctx.arc(rx + 68, ry + 46, 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Overflow soil preview on left edge of next map tile
+      if (pl.overflowSoil > 0.02 && pl.tilled < 0.99) {
+        const ow = tileW * Math.min(0.42, pl.overflowSoil * 1.15);
+        ctx.fillStyle = '#8be875';
+        ctx.fillRect(rx, ry, ow, tileH);
+      }
+
+      // 2. Tilled Plot State -> VIVID FRESH MEADOW GREEN!
+      if (pl.tilled > 0.01) {
+        const tw = tileW * pl.tilled;
+        const gGrad = ctx.createLinearGradient(0, ry, 0, ry + tileH);
+        gGrad.addColorStop(0, '#59eb68');
+        gGrad.addColorStop(1, '#28bd3b');
+        ctx.fillStyle = gGrad;
+        ctx.fillRect(rx, ry, tw, tileH);
+
+        // Cute bright fluffy furrow stripes on the green tile
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.32)';
+        for (let r = 0; r < 3; r++) {
+          roundRectPath(rx + 8, ry + 10 + r * 19, Math.max(0, tw - 16), 10, 5);
+          ctx.fill();
+        }
+      }
+
+      // 3. Watered State -> BRIGHT AQUA WATER!
+      if (pl.waterFilled > 0.01) {
+        const ww = tileW * pl.waterFilled;
+        const aGrad = ctx.createLinearGradient(0, ry, 0, ry + tileH);
+        aGrad.addColorStop(0, '#6be0ff');
+        aGrad.addColorStop(1, '#22ace8');
+        ctx.fillStyle = aGrad;
+        ctx.fillRect(rx, ry, ww, tileH);
+
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(rx + 12, ry + 24);
+        ctx.lineTo(rx + ww - 12, ry + 24);
+        ctx.moveTo(rx + 16, ry + 48);
+        ctx.lineTo(rx + ww - 14, ry + 48);
+        ctx.stroke();
+      }
+
+      // 4. Harrowed Mirror Paddy State -> VIVID SKY-AQUA + GLOWING GOLDEN SUNSET MIRROR!
+      if (pl.leveled > 0.01) {
+        const lw = tileW * pl.leveled;
+        const mGrad = ctx.createLinearGradient(0, ry, 0, ry + tileH);
+        mGrad.addColorStop(0, '#29c8ff');
+        mGrad.addColorStop(0.55, '#6ce6ff');
+        mGrad.addColorStop(1, '#ffe066');
+        ctx.fillStyle = mGrad;
+        ctx.fillRect(rx, ry, lw, tileH);
+
+        if (pl.leveled > 0.4) {
+          ctx.fillStyle = 'rgba(255, 196, 38, 0.45)';
+          ctx.beginPath();
+          ctx.arc(rx + tileW * 0.5, ry + tileH * 0.54, 21, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#ffd014';
+          ctx.strokeStyle = '#fff9c4';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(rx + tileW * 0.5, ry + tileH * 0.54, 13, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+
+      // 5. Finale Green Sprout on Map Tile!
+      if (pl.sproutGrow > 0.05) {
+        const sg = pl.sproutGrow;
+        ctx.strokeStyle = '#24b82e';
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(0, 18);
+        ctx.quadraticCurveTo(-9 * sg, 18 - 19 * sg, -13 * sg, 18 - 25 * sg);
+        ctx.moveTo(0, 18);
+        ctx.quadraticCurveTo(9 * sg, 18 - 19 * sg, 13 * sg, 18 - 24 * sg);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+
+      // Tile border (glowing golden-orange frame on active plot!)
+      const isCurrent = (i === state.currentPlot) && (state.phase === 'TILLING' || state.phase === 'LEVELING');
+      roundRectPath(rx, ry, tileW, tileH, 13);
+      if (isCurrent) {
+        ctx.strokeStyle = '#ff9900';
+        ctx.lineWidth = 5;
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = pl.tilled >= 1 ? '#29a63a' : '#d9b577';
+        if (pl.waterFilled >= 0.5) ctx.strokeStyle = '#1b9ad6';
+        ctx.lineWidth = 2.8;
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    // Celebration burst rings on completed map tiles
+    for (const ms of state.mapSparkles) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, ms.alpha);
+      ctx.strokeStyle = ms.color;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(ms.x, ms.y, ms.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // --- BAND 2: Giant Gleaming GOLDEN STAR Band (X = 670 .. 1030, Y = 702 .. 790) ---
+    roundRectPath(670, 702, 360, 88, 18);
+    const trayGrad = ctx.createLinearGradient(670, 702, 670, 790);
+    trayGrad.addColorStop(0, '#eef9ff');
+    trayGrad.addColorStop(1, '#d8f0ff');
+    ctx.fillStyle = trayGrad;
+    ctx.fill();
+    ctx.strokeStyle = '#eab046';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    // Bright Golden Progress Bar underneath the 7 Giant Stars
+    const barFill = Math.min(1, state.starEnergy / (NUM_STARS * 15));
+    roundRectPath(688, 770, 324, 11, 5.5);
+    ctx.fillStyle = '#c4e2f5';
+    ctx.fill();
+    if (barFill > 0.01) {
+      const sg = ctx.createLinearGradient(688, 0, 1012, 0);
+      sg.addColorStop(0, '#ffae00');
+      sg.addColorStop(0.5, '#ffd91a');
+      sg.addColorStop(1, '#fff066');
+      roundRectPath(688, 770, Math.max(12, 324 * barFill), 11, 5.5);
+      ctx.fillStyle = sg;
+      ctx.fill();
+    }
+
+    // 7 EXTRA-LARGE GLEAMING GOLDEN STARS! (Outer radius 20px = 40px tall!)
+    for (let s = 0; s < NUM_STARS; s++) {
+      const sx = 708 + s * 47;
+      const sy = 736;
+      const lit = s < state.starsLit;
+      const sbounce = state.starBounce[s];
+
+      ctx.save();
+      ctx.translate(sx, sy - sbounce * 12);
+      const stScale = (lit ? 1.05 : 0.94) + sbounce * 0.45;
+      ctx.scale(stScale, stScale);
+
+      if (lit) {
+        // Golden halo glow behind each lit star
+        const hg = ctx.createRadialGradient(0, 0, 4, 0, 0, 26);
+        hg.addColorStop(0, 'rgba(255, 215, 0, 0.7)');
+        hg.addColorStop(1, 'rgba(255, 200, 0, 0)');
+        ctx.fillStyle = hg;
+        ctx.beginPath();
+        ctx.arc(0, 0, 26, 0, Math.PI * 2);
+        ctx.fill();
+
+        const starGrad = ctx.createLinearGradient(0, -20, 0, 20);
+        starGrad.addColorStop(0, '#fff780');
+        starGrad.addColorStop(0.45, '#ffd000');
+        starGrad.addColorStop(1, '#ff9500');
+
+        drawStarShape(0, 0, 20, 9.2, 5);
+        ctx.fillStyle = starGrad;
+        ctx.fill();
+        ctx.strokeStyle = '#c96f00';
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+
+        // Bright white specular shine on top star ray
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.beginPath();
+        ctx.ellipse(-3, -7, 3.2, 5.5, -0.3, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Bright cheerful pastel-gold slot (never dark!)
+        drawStarShape(0, 0, 18.5, 8.6, 5);
+        ctx.fillStyle = '#fff5cc';
+        ctx.fill();
+        ctx.strokeStyle = '#ebC465';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    // Giant Tactile Green Drive Pedal (Bottom-Right)
+    drawDrivePedal();
+
+    // Top-Right Speaker & Replay Icons
+    drawTopCornerIcons();
+
+    // Wordless Cartoon Hand Guide
+    drawWordlessHandGuide();
+  }
+
+  function drawDrivePedal() {
+    const pressed = pedalPointers.size > 0 || state.tapBoostTimer > 0;
+    const needed = getRecommendedTool();
+    const ready = (state.attached === needed && needed !== null) || (state.phase === 'FINALE' && state.attached !== null);
+
+    ctx.save();
+    ctx.translate(PEDAL_POS.x, PEDAL_POS.y + (pressed ? 4 : 0));
+    const pulse = (!pressed && ready) ? (1 + Math.sin(state.time * 6) * 0.06) : 1;
+    ctx.scale(pulse, pulse);
+
+    if (ready && !pressed) {
+      ctx.strokeStyle = 'rgba(60, 225, 80, 0.8)';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(0, 0, PEDAL_POS.r + 6, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    if (!pressed) {
+      ctx.fillStyle = 'rgba(90, 60, 20, 0.28)';
+      ctx.beginPath();
+      ctx.arc(0, 6, PEDAL_POS.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const pGrad = ctx.createRadialGradient(-12, -16, 6, 0, 0, PEDAL_POS.r);
+    if (pressed) {
+      pGrad.addColorStop(0, '#5ce653');
+      pGrad.addColorStop(1, '#1f8f24');
+    } else if (state.attached) {
+      pGrad.addColorStop(0, '#74f768');
+      pGrad.addColorStop(1, '#26ab2b');
+    } else {
+      pGrad.addColorStop(0, '#b5bec7');
+      pGrad.addColorStop(1, '#7c8691');
+    }
+    ctx.fillStyle = pGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, PEDAL_POS.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // Bold Forward Arrow Icon
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(0, -31);
+    ctx.lineTo(24, -3);
+    ctx.lineTo(10, -3);
+    ctx.lineTo(10, 21);
+    ctx.lineTo(-10, 21);
+    ctx.lineTo(-10, -3);
+    ctx.lineTo(-24, -3);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawTopCornerIcons() {
+    ctx.save();
+    ctx.translate(SOUND_BTN.x, SOUND_BTN.y);
+    ctx.fillStyle = 'rgba(30, 42, 56, 0.5)';
+    ctx.beginPath();
+    ctx.arc(0, 0, SOUND_BTN.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(-11, -5);
+    ctx.lineTo(-4, -5);
+    ctx.lineTo(4, -12);
+    ctx.lineTo(4, 12);
+    ctx.lineTo(-4, 5);
+    ctx.lineTo(-11, 5);
+    ctx.closePath();
+    ctx.fill();
+
+    if (!SFX.muted) {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(5, 0, 7, -0.7, 0.7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(5, 0, 12, -0.7, 0.7);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#ff6b6b';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(-12, -12);
+      ctx.lineTo(12, 12);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    if (state.phase === 'FINALE' || state.starsLit >= 2) {
+      ctx.save();
+      ctx.translate(RESET_BTN.x, RESET_BTN.y);
+      const glow = state.phase === 'FINALE' ? (1 + Math.sin(state.time * 4) * 0.08) : 1;
+      ctx.scale(glow, glow);
+      ctx.fillStyle = state.phase === 'FINALE' ? 'rgba(255, 156, 26, 0.92)' : 'rgba(30, 42, 56, 0.5)';
+      ctx.beginPath();
+      ctx.arc(0, 0, RESET_BTN.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(0, 0, 11, 0.5, Math.PI * 1.85);
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(8, -13);
+      ctx.lineTo(15, -4);
+      ctx.lineTo(4, -4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawWordlessHandGuide() {
+    if (state.dragging || state.throttle > 0.1 || state.phase === 'WATERING' || state.phase === 'FINALE') return;
+
+    const needed = getRecommendedTool();
+    if (!needed) return;
+
+    const waitLimit = (state.currentPlot === 0 && !state.attached && state.phase === 'TILLING') ? 0.35 : 2.2;
+    if (state.idleGuideTimer < waitLimit) return;
+
+    if (state.attached !== needed) {
+      // Short, effortless drag guide from the Center-Bottom Dock straight up onto the Tractor Hitch!
+      const from = needed === 'rotary' ? DOCK_ROTARY : DOCK_HARROW;
+      const cycle = (state.time * 0.72) % 1;
+      const ease = cycle < 0.75 ? (cycle / 0.75) : 1;
+      const smooth = ease * ease * (3 - 2 * ease);
+      const hx = lerp(from.x, HITCH_POS.x, smooth);
+      const hy = lerp(from.y - 10, HITCH_POS.y + 10, smooth);
+      const alpha = cycle > 0.86 ? (1 - (cycle - 0.86) / 0.14) : Math.min(1, cycle * 6);
+
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.75;
+      ctx.strokeStyle = '#fff580';
+      ctx.lineWidth = 6;
+      ctx.setLineDash([10, 10]);
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y - 14);
+      ctx.quadraticCurveTo((from.x + HITCH_POS.x) * 0.5, (from.y + HITCH_POS.y) * 0.5 - 35, HITCH_POS.x, HITCH_POS.y + 10);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      drawCartoonHand(hx, hy + 18, cycle < 0.8);
+      ctx.restore();
+    } else if (state.idleGuideTimer > 2.6) {
+      const tap = Math.sin(state.time * 6) * 8;
+      drawCartoonHand(PEDAL_POS.x - 10, PEDAL_POS.y + 16 + tap, tap < 0);
+    }
+  }
+
+  function drawCartoonHand(x, y, pressing) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(pressing ? 0.92 : 1.04, pressing ? 0.92 : 1.04);
+
+    if (pressing) {
+      ctx.strokeStyle = 'rgba(255, 240, 110, 0.85)';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(0, -24, 20, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#263238';
+    ctx.lineWidth = 3.5;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-8, 12);
+    ctx.lineTo(-8, -22);
+    ctx.arc(-2, -22, 6, Math.PI, 0);
+    ctx.lineTo(4, -6);
+    ctx.arc(9, -6, 5, Math.PI, 0);
+    ctx.lineTo(14, -3);
+    ctx.arc(19, -3, 5, Math.PI, 0);
+    ctx.lineTo(24, 14);
+    ctx.quadraticCurveTo(24, 28, 6, 28);
+    ctx.lineTo(-6, 28);
+    ctx.quadraticCurveTo(-18, 28, -20, 12);
+    ctx.quadraticCurveTo(-22, 2, -14, 2);
+    ctx.lineTo(-8, 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // Master Render Loop
+  // =========================================================
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    const bleedLeft = -viewOffsetX / viewScale - 4;
+    const bleedTop = -viewOffsetY / viewScale - 4;
+    const bleedRight = (window.innerWidth - viewOffsetX) / viewScale + 4;
+
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    const pal = sampleSkyPalette(state.skyStage);
+
+    // 1. Sky (Morning -> Noon -> Evening -> Deep Sunset), Sun, Clouds & Mountains
+    drawSkyAndHorizon(bleedLeft, bleedRight, bleedTop, pal);
+
+    // 2. Wide 6-Plot Field Panorama Behind Tractor (Fluffy dark soil, neighbor overflow mounds & sky/sunset mirror water!)
+    drawWideSixPlotField(bleedLeft, bleedRight, pal);
+
+    // 3. Large Implement Storage Docks near Bottom-Center (Rotary & Harrow parked large & close!)
+    drawCenterImplementDocks(bleedLeft, bleedRight);
+
+    // 4. Giant Rear-View Tractor (>= 60% of screen with rotating tire lugs, PTO shaft & 3-point hitch!)
+    drawTractorRear();
+
+    // 5. Full-Width Attached Implement on Tractor Rear + Spinning PTO Shaft & Snap-Locking Pins!
+    const liftOffset = (1 - state.liftHeight) * 22;
+    const chugY = Math.sin(state.time * (18 + state.throttle * 28)) * (0.8 + state.throttle * 2.2);
+    if (state.attached === 'rotary') {
+      drawRotaryImplement(HITCH_POS.x, HITCH_POS.y + liftOffset + chugY * 0.7, 1.04, true, state.rotaryAngle);
+      drawConnectedHitchHardware();
+    } else if (state.attached === 'harrow') {
+      drawHarrowImplement(HITCH_POS.x, HITCH_POS.y + liftOffset + chugY * 0.7, 1.02, true, state.harrowAngle);
+      drawConnectedHitchHardware();
+    }
+
+    // 6. Big Flying 3D Soil Clods, Shimmering Water Splashes & Finale Seed-Sowing Birds
+    drawParticlesAndBirds();
+
+    // 7. Bright Bottom 6-Plot Map Band (Vivid Green & Sky-Aqua!) + Extra-Large Golden Star Band
+    drawBrightBottomDashboard(bleedLeft, bleedRight);
+
+    // 8. Currently Dragged Implement (renders full-sized & responsive under the child's finger!)
+    if (state.dragging) {
+      const d = state.dragging;
+      const distToHitch = dist(d.x, d.y, HITCH_POS.x, HITCH_POS.y);
+      const dragScale = lerp(1.0, 0.65, Math.min(1, distToHitch / 240));
+      if (d.tool === 'rotary') {
+        drawRotaryImplement(d.x, d.y - 14, dragScale, false, state.rotaryAngle + 0.35);
+      } else {
+        drawHarrowImplement(d.x, d.y - 14, dragScale, false, state.harrowAngle + 0.35);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  let lastTime = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
