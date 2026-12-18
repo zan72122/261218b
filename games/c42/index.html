@@ -1,0 +1,3007 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>校長先生がいるほうが学校</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: #0b4f6c;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  "use strict";
+
+  // =========================================================
+  // 画面・論理座標系セットアップ (iPad横画面 1180x820 基準)
+  // =========================================================
+  const canvas = document.getElementById("gameCanvas");
+  const ctx = canvas.getContext("2d");
+
+  const WORLD_W = 1180;
+  const WORLD_H = 820;
+  const HORIZON_Y = 142; // 上部に空と水平線、その下に広大な海
+
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+
+    const scaleX = w / WORLD_W;
+    const scaleY = h / WORLD_H;
+    viewScale = Math.min(scaleX, scaleY);
+    viewOffsetX = (w - WORLD_W * viewScale) * 0.5;
+    viewOffsetY = (h - WORLD_H * viewScale) * 0.5;
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  function screenToWorld(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  // =========================================================
+  // WebAudio 手続き型サウンド合成 (外部音源なし)
+  // =========================================================
+  let audioCtx = null;
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+  }
+
+  function playSnipTick() {
+    if (!audioCtx || audioCtx.state !== "running") return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(1450, now);
+    osc.frequency.exponentialRampToValueAtTime(2700, now + 0.035);
+    gain.gain.setValueAtTime(0.055, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + 0.045);
+  }
+
+  function playScissorsCut() {
+    if (!audioCtx || audioCtx.state !== "running") return;
+    const now = audioCtx.currentTime;
+
+    const bufSize = Math.floor(audioCtx.sampleRate * 0.14);
+    const noiseBuf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+    const data = noiseBuf.getChannelData(0);
+    for (let i = 0; i < bufSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufSize * 0.35));
+    }
+    const noise = audioCtx.createBufferSource();
+    noise.buffer = noiseBuf;
+
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.setValueAtTime(3200, now);
+    filter.frequency.exponentialRampToValueAtTime(5900, now + 0.12);
+    filter.Q.value = 3.4;
+
+    const nGain = audioCtx.createGain();
+    nGain.gain.setValueAtTime(0.32, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    noise.connect(filter).connect(nGain).connect(audioCtx.destination);
+    noise.start(now);
+
+    [2150, 3420].forEach((freq, idx) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.18, now + 0.09);
+      gain.gain.setValueAtTime(0.16 / (idx + 1), now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.17);
+    });
+  }
+
+  function playRecordPop() {
+    if (!audioCtx || audioCtx.state !== "running") return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(660, now);
+    osc.frequency.exponentialRampToValueAtTime(1046.5, now + 0.1);
+    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
+  function playSinkBubbles() {
+    if (!audioCtx || audioCtx.state !== "running") return;
+    const now = audioCtx.currentTime;
+    const bubbleCount = 10;
+    for (let i = 0; i < bubbleCount; i++) {
+      const t = now + 0.06 + i * 0.12 + Math.random() * 0.04;
+      const baseFreq = 185 + Math.random() * 210 - i * 7;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(Math.max(85, baseFreq), t);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(150, baseFreq * 1.88), t + 0.09);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.14 * (1 - i / (bubbleCount + 3)), t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t);
+      osc.stop(t + 0.12);
+    }
+  }
+
+  function playPrincipalHop() {
+    if (!audioCtx || audioCtx.state !== "running") return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(420, now);
+    osc.frequency.exponentialRampToValueAtTime(900, now + 0.12);
+    gain.gain.setValueAtTime(0.15, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
+  function playFireworkSound(withWhistle = true) {
+    if (!audioCtx || audioCtx.state !== "running") return;
+    const now = audioCtx.currentTime;
+    const boomTime = withWhistle ? now + 0.22 : now + 0.02;
+
+    if (withWhistle) {
+      const wOsc = audioCtx.createOscillator();
+      const wGain = audioCtx.createGain();
+      wOsc.type = "sine";
+      wOsc.frequency.setValueAtTime(520, now);
+      wOsc.frequency.exponentialRampToValueAtTime(1280, now + 0.2);
+      wGain.gain.setValueAtTime(0.06, now);
+      wGain.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+      wOsc.connect(wGain).connect(audioCtx.destination);
+      wOsc.start(now);
+      wOsc.stop(now + 0.22);
+    }
+
+    const bufSize = Math.floor(audioCtx.sampleRate * 0.45);
+    const buf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < bufSize; i++) {
+      d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufSize * 0.24));
+    }
+    const noise = audioCtx.createBufferSource();
+    noise.buffer = buf;
+
+    const lp = audioCtx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(680, boomTime);
+    lp.frequency.exponentialRampToValueAtTime(140, boomTime + 0.4);
+
+    const bGain = audioCtx.createGain();
+    bGain.gain.setValueAtTime(0.32, boomTime);
+    bGain.gain.exponentialRampToValueAtTime(0.001, boomTime + 0.44);
+    noise.connect(lp).connect(bGain).connect(audioCtx.destination);
+    noise.start(boomTime);
+
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    const pick = notes[Math.floor(Math.random() * notes.length)];
+    const chime = audioCtx.createOscillator();
+    const cGain = audioCtx.createGain();
+    chime.type = "triangle";
+    chime.frequency.setValueAtTime(pick, boomTime);
+    cGain.gain.setValueAtTime(0.09, boomTime);
+    cGain.gain.exponentialRampToValueAtTime(0.001, boomTime + 0.35);
+    chime.connect(cGain).connect(audioCtx.destination);
+    chime.start(boomTime);
+    chime.stop(boomTime + 0.36);
+  }
+
+  function playNewSchoolChime() {
+    if (!audioCtx || audioCtx.state !== "running") return;
+    const now = audioCtx.currentTime;
+    const freqs = [392.0, 523.25, 659.25, 783.99];
+    freqs.forEach((f, i) => {
+      const t = now + i * 0.09;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(f, t);
+      gain.gain.setValueAtTime(0.13, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t);
+      osc.stop(t + 0.36);
+    });
+  }
+
+  // =========================================================
+  // 幾何学ヘルパー (凸多角形の面積・重心・直線切断・内包判定)
+  // =========================================================
+  function polygonArea(poly) {
+    let area = 0;
+    const n = poly.length;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      area += poly[i].x * poly[j].y - poly[j].x * poly[i].y;
+    }
+    return Math.abs(area) * 0.5;
+  }
+
+  function polygonPerimeter(poly) {
+    let p = 0;
+    const n = poly.length;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      p += Math.hypot(poly[j].x - poly[i].x, poly[j].y - poly[i].y);
+    }
+    return p;
+  }
+
+  function polygonCentroid(poly) {
+    let cx = 0, cy = 0, signedArea = 0;
+    const n = poly.length;
+    for (let i = 0; i < n; i++) {
+      const p0 = poly[i];
+      const p1 = poly[(i + 1) % n];
+      const a = p0.x * p1.y - p1.x * p0.y;
+      signedArea += a;
+      cx += (p0.x + p1.x) * a;
+      cy += (p0.y + p1.y) * a;
+    }
+    if (Math.abs(signedArea) < 1e-5) {
+      let sx = 0, sy = 0;
+      for (const p of poly) { sx += p.x; sy += p.y; }
+      return { x: sx / n, y: sy / n };
+    }
+    signedArea *= 0.5;
+    return {
+      x: cx / (6 * signedArea),
+      y: cy / (6 * signedArea)
+    };
+  }
+
+  function pointInConvexPoly(pt, poly) {
+    const n = poly.length;
+    let pos = 0, neg = 0;
+    for (let i = 0; i < n; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % n];
+      const cross = (b.x - a.x) * (pt.y - a.y) - (b.y - a.y) * (pt.x - a.x);
+      if (cross > 1e-4) pos++;
+      else if (cross < -1e-4) neg++;
+      if (pos > 0 && neg > 0) return false;
+    }
+    return true;
+  }
+
+  function cleanPolygon(pts) {
+    const out = [];
+    for (let i = 0; i < pts.length; i++) {
+      const prev = out[out.length - 1];
+      if (!prev || Math.hypot(pts[i].x - prev.x, pts[i].y - prev.y) > 0.6) {
+        out.push({ x: pts[i].x, y: pts[i].y });
+      }
+    }
+    if (out.length > 2) {
+      const first = out[0];
+      const last = out[out.length - 1];
+      if (Math.hypot(first.x - last.x, first.y - last.y) <= 0.6) {
+        out.pop();
+      }
+    }
+    return out;
+  }
+
+  function splitConvexPolygon(poly, A, B) {
+    const dx = B.x - A.x;
+    const dy = B.y - A.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 22) return null;
+
+    const nx = dx / len;
+    const ny = dy / len;
+
+    const dists = poly.map(p => nx * (p.y - A.y) - ny * (p.x - A.x));
+    const EPS = 1e-4;
+
+    const polyLeft = [];
+    const polyRight = [];
+    const intersections = [];
+
+    const n = poly.length;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const p1 = poly[i];
+      const p2 = poly[j];
+      const d1 = dists[i];
+      const d2 = dists[j];
+
+      if (d1 >= -EPS) polyLeft.push(p1);
+      if (d1 <= EPS) polyRight.push(p1);
+
+      if ((d1 > EPS && d2 < -EPS) || (d1 < -EPS && d2 > EPS)) {
+        const t = d1 / (d1 - d2);
+        const inter = {
+          x: p1.x + (p2.x - p1.x) * t,
+          y: p1.y + (p2.y - p1.y) * t
+        };
+        polyLeft.push(inter);
+        polyRight.push(inter);
+        intersections.push(inter);
+      } else if (Math.abs(d1) <= EPS) {
+        intersections.push(p1);
+      }
+    }
+
+    const leftClean = cleanPolygon(polyLeft);
+    const rightClean = cleanPolygon(polyRight);
+    if (leftClean.length < 3 || rightClean.length < 3) return null;
+    if (intersections.length < 2) return null;
+
+    let tMin = Infinity, tMax = -Infinity;
+    for (const ip of intersections) {
+      const proj = (ip.x - A.x) * nx + (ip.y - A.y) * ny;
+      if (proj < tMin) tMin = proj;
+      if (proj > tMax) tMax = proj;
+    }
+    const chordLen = tMax - tMin;
+    if (chordLen < 8) return null;
+
+    const overlapStart = Math.max(0, tMin);
+    const overlapEnd = Math.min(len, tMax);
+    const overlapLen = overlapEnd - overlapStart;
+
+    const spansAcross = (tMin >= -22 && tMax <= len + 22) || (overlapLen >= chordLen * 0.62);
+    if (!spansAcross) return null;
+
+    const areaL = polygonArea(leftClean);
+    const areaR = polygonArea(rightClean);
+    if (areaL < 130 || areaR < 130) return null;
+
+    return {
+      left: leftClean,
+      right: rightClean,
+      areaL,
+      areaR,
+      nx,
+      ny,
+      intersections: [intersections[0], intersections[intersections.length - 1]]
+    };
+  }
+
+  // =========================================================
+  // 学校のオフスクリーン高精細マップ生成 (施設10個 + 小物85個以上)
+  // =========================================================
+  const SCHOOL_X = 240;
+  const SCHOOL_Y = 204;
+  const SCHOOL_W = 700;
+  const SCHOOL_H = 460;
+
+  const schoolOffscreen = document.createElement("canvas");
+  schoolOffscreen.width = WORLD_W * 2;
+  schoolOffscreen.height = WORLD_H * 2;
+  const sCtx = schoolOffscreen.getContext("2d");
+
+  const dynamicProps = {
+    bigPool: { x: SCHOOL_X + 492, y: SCHOOL_Y + 32, w: 176, h: 120 },
+    miniPool: { x: SCHOOL_X + 450, y: SCHOOL_Y + 108, r: 26 },
+    clockTower: { x: SCHOOL_X + 340, y: SCHOOL_Y + 198, r: 22 },
+    soccerBall: { x: SCHOOL_X + 235, y: SCHOOL_Y + 338 },
+    trees: []
+  };
+
+  function createInitialSchoolPolygon() {
+    const chamfer = 22;
+    const x0 = SCHOOL_X, y0 = SCHOOL_Y;
+    const x1 = SCHOOL_X + SCHOOL_W, y1 = SCHOOL_Y + SCHOOL_H;
+    return [
+      { x: x0 + chamfer, y: y0 },
+      { x: x1 - chamfer, y: y0 },
+      { x: x1, y: y0 + chamfer },
+      { x: x1, y: y1 - chamfer },
+      { x: x1 - chamfer, y: y1 },
+      { x: x0 + chamfer, y: y1 },
+      { x: x0, y: y1 - chamfer },
+      { x: x0, y: y0 + chamfer }
+    ];
+  }
+
+  // 1.5倍になった校長先生が立ってバンザイできる「畳一枚ほど」の広さ閾値
+  const TATAMI_AREA_THRESHOLD = 5400;
+
+  function drawRoundRect(c, x, y, w, h, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.lineTo(x + w - r, y);
+    c.quadraticCurveTo(x + w, y, x + w, y + r);
+    c.lineTo(x + w, y + h - r);
+    c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    c.lineTo(x + r, y + h);
+    c.quadraticCurveTo(x, y + h, x, y + h - r);
+    c.lineTo(x, y + r);
+    c.quadraticCurveTo(x, y, x + r, y);
+    c.closePath();
+  }
+
+  function bakeSchoolTexture() {
+    sCtx.save();
+    sCtx.scale(2, 2);
+    sCtx.clearRect(0, 0, WORLD_W, WORLD_H);
+
+    const sx = SCHOOL_X;
+    const sy = SCHOOL_Y;
+
+    // 土台デッキ全体
+    sCtx.fillStyle = "#f3e5c8";
+    sCtx.fillRect(sx - 10, sy - 10, SCHOOL_W + 20, SCHOOL_H + 20);
+
+    // 芝生エリア
+    sCtx.fillStyle = "#9cd67d";
+    drawRoundRect(sCtx, sx + 14, sy + 14, 445, 210, 14);
+    sCtx.fill();
+
+    // 中央タイル広場
+    sCtx.fillStyle = "#e9dcc0";
+    drawRoundRect(sCtx, sx + 280, sy + 150, 185, 110, 10);
+    sCtx.fill();
+    sCtx.strokeStyle = "rgba(180,155,120,0.35)";
+    sCtx.lineWidth = 1;
+    for (let tx = sx + 285; tx < sx + 460; tx += 18) {
+      sCtx.beginPath();
+      sCtx.moveTo(tx, sy + 150);
+      sCtx.lineTo(tx, sy + 260);
+      sCtx.stroke();
+    }
+
+    // 1. 校庭トラック & サッカーコート
+    const fy = sy + 236;
+    const fx = sx + 20;
+    const fw = 435;
+    const fh = 204;
+    sCtx.fillStyle = "#d9a973";
+    drawRoundRect(sCtx, fx, fy, fw, fh, 18);
+    sCtx.fill();
+
+    sCtx.strokeStyle = "rgba(255,255,255,0.88)";
+    sCtx.lineWidth = 3;
+    drawRoundRect(sCtx, fx + 18, fy + 18, fw - 36, fh - 36, 68);
+    sCtx.stroke();
+    sCtx.lineWidth = 1.6;
+    drawRoundRect(sCtx, fx + 30, fy + 30, fw - 60, fh - 60, 56);
+    sCtx.stroke();
+
+    const cxField = fx + fw * 0.5;
+    const cyField = fy + fh * 0.5;
+    sCtx.strokeRect(fx + 75, fy + 42, fw - 150, fh - 84);
+    sCtx.beginPath();
+    sCtx.moveTo(cxField, fy + 42);
+    sCtx.lineTo(cxField, fy + fh - 42);
+    sCtx.stroke();
+    sCtx.beginPath();
+    sCtx.arc(cxField, cyField, 24, 0, Math.PI * 2);
+    sCtx.stroke();
+
+    // サッカーゴール 2個
+    sCtx.fillStyle = "#ffffff";
+    sCtx.strokeStyle = "#8899aa";
+    sCtx.lineWidth = 2;
+    sCtx.fillRect(fx + 63, cyField - 18, 12, 36);
+    sCtx.strokeRect(fx + 63, cyField - 18, 12, 36);
+    sCtx.fillRect(fx + fw - 75, cyField - 18, 12, 36);
+    sCtx.strokeRect(fx + fw - 75, cyField - 18, 12, 36);
+
+    // カラーコーン 6個 & 跳び箱・マット 3組
+    const coneColors = ["#ff5252", "#ffb142", "#33d9b2", "#ff5252", "#ffb142", "#33d9b2"];
+    for (let i = 0; i < 6; i++) {
+      const ccx = fx + 115 + i * 26;
+      const ccy = fy + fh - 24;
+      sCtx.fillStyle = coneColors[i];
+      sCtx.beginPath();
+      sCtx.arc(ccx, ccy, 4.5, 0, Math.PI * 2);
+      sCtx.fill();
+      sCtx.fillStyle = "#fff";
+      sCtx.beginPath();
+      sCtx.arc(ccx, ccy, 1.8, 0, Math.PI * 2);
+      sCtx.fill();
+    }
+    for (let i = 0; i < 3; i++) {
+      const mx = fx + 295 + i * 32;
+      const my = fy + 54;
+      sCtx.fillStyle = "#4a90e2";
+      sCtx.fillRect(mx, my, 22, 12);
+      sCtx.strokeStyle = "#fff";
+      sCtx.lineWidth = 1;
+      sCtx.strokeRect(mx + 1, my + 1, 20, 10);
+      sCtx.fillStyle = "#c98a4b";
+      sCtx.fillRect(mx + 6, my + 15, 10, 8);
+      sCtx.fillStyle = "#f5f0e6";
+      sCtx.fillRect(mx + 7, my + 16, 8, 6);
+    }
+
+    // 2. 本校舎 (赤い屋根と4教室・机と椅子24組+教卓4台)
+    const b1x = sx + 28, b1y = sy + 28, b1w = 276, b1h = 92;
+    sCtx.fillStyle = "rgba(0,0,0,0.14)";
+    drawRoundRect(sCtx, b1x + 5, b1y + 6, b1w, b1h, 8);
+    sCtx.fill();
+
+    sCtx.fillStyle = "#fff8eb";
+    drawRoundRect(sCtx, b1x, b1y, b1w, b1h, 8);
+    sCtx.fill();
+    sCtx.strokeStyle = "#d9534f";
+    sCtx.lineWidth = 6;
+    drawRoundRect(sCtx, b1x, b1y, b1w, b1h, 8);
+    sCtx.stroke();
+
+    sCtx.fillStyle = "#edd9b8";
+    sCtx.fillRect(b1x + 4, b1y + 4, b1w - 8, 20);
+    sCtx.strokeStyle = "#c8b08a";
+    sCtx.lineWidth = 2;
+    for (let c = 1; c < 4; c++) {
+      const rx = b1x + (b1w / 4) * c;
+      sCtx.beginPath();
+      sCtx.moveTo(rx, b1y + 24);
+      sCtx.lineTo(rx, b1y + b1h - 4);
+      sCtx.stroke();
+    }
+
+    for (let room = 0; room < 4; room++) {
+      const rx0 = b1x + room * (b1w / 4) + 10;
+      sCtx.fillStyle = "#8d5524";
+      sCtx.fillRect(rx0 + 18, b1y + 28, 16, 7);
+      for (let row = 0; row < 2; row++) {
+        for (let col = 0; col < 3; col++) {
+          const dx = rx0 + col * 17 + 2;
+          const dy = b1y + 44 + row * 21;
+          sCtx.fillStyle = "#d29958";
+          sCtx.fillRect(dx, dy, 12, 8);
+          sCtx.fillStyle = "#ffffff";
+          sCtx.fillRect(dx + 2, dy + 2, 5, 4);
+          sCtx.fillStyle = "#5c88b8";
+          sCtx.fillRect(dx + 3, dy + 10, 6, 4);
+        }
+      }
+    }
+    sCtx.fillStyle = "#e05a47";
+    sCtx.fillRect(b1x - 2, b1y - 3, b1w + 4, 11);
+
+    // 3. 理科・天文音楽棟
+    const b2x = sx + 324, b2y = sy + 28, b2w = 118, b2h = 88;
+    sCtx.fillStyle = "rgba(0,0,0,0.14)";
+    drawRoundRect(sCtx, b2x + 5, b2y + 6, b2w, b2h, 10);
+    sCtx.fill();
+    sCtx.fillStyle = "#5b9bd5";
+    drawRoundRect(sCtx, b2x, b2y, b2w, b2h, 10);
+    sCtx.fill();
+    sCtx.fillStyle = "#7bb5e8";
+    drawRoundRect(sCtx, b2x + 6, b2y + 6, b2w - 12, b2h - 12, 7);
+    sCtx.fill();
+    sCtx.fillStyle = "#e8f1f8";
+    sCtx.beginPath();
+    sCtx.arc(b2x + 84, b2y + 44, 24, 0, Math.PI * 2);
+    sCtx.fill();
+    sCtx.strokeStyle = "#8aa8c7";
+    sCtx.lineWidth = 3;
+    sCtx.beginPath();
+    sCtx.moveTo(b2x + 84, b2y + 20);
+    sCtx.lineTo(b2x + 84, b2y + 46);
+    sCtx.stroke();
+    sCtx.fillStyle = "#2d4f7c";
+    sCtx.fillRect(b2x + 14, b2y + 18, 36, 22);
+    sCtx.fillRect(b2x + 14, b2y + 48, 36, 22);
+
+    // 4. 25m大プール
+    const px = sx + 474, py = sy + 18, pw = 208, ph = 152;
+    sCtx.fillStyle = "#d5ece8";
+    drawRoundRect(sCtx, px, py, pw, ph, 12);
+    sCtx.fill();
+    sCtx.strokeStyle = "#8ec5be";
+    sCtx.lineWidth = 3;
+    drawRoundRect(sCtx, px, py, pw, ph, 12);
+    sCtx.stroke();
+
+    const poolW = dynamicProps.bigPool;
+    sCtx.fillStyle = "#36c5f0";
+    sCtx.fillRect(poolW.x, poolW.y, poolW.w, poolW.h);
+    sCtx.strokeStyle = "#1b8eb8";
+    sCtx.lineWidth = 3;
+    sCtx.strokeRect(poolW.x, poolW.y, poolW.w, poolW.h);
+
+    for (let lane = 1; lane <= 5; lane++) {
+      const ly = poolW.y + (poolW.h / 6) * lane;
+      for (let seg = 0; seg < 22; seg++) {
+        sCtx.fillStyle = seg % 2 === 0 ? "#ffeb3b" : "#ff5252";
+        sCtx.fillRect(poolW.x + 3 + seg * 7.8, ly - 1.5, 5.5, 3);
+      }
+    }
+
+    // パラソル 4本 & ビート板 6枚
+    const parasolColors = [
+      ["#ff6b81", "#ffffff"],
+      ["#ffa502", "#ffffff"],
+      ["#2ed573", "#ffffff"],
+      ["#1e90ff", "#ffffff"]
+    ];
+    for (let i = 0; i < 4; i++) {
+      const psx = px + 34 + i * 48;
+      const psy = py + ph - 11;
+      sCtx.fillStyle = "rgba(0,0,0,0.15)";
+      sCtx.beginPath();
+      sCtx.arc(psx + 2, psy + 2, 10, 0, Math.PI * 2);
+      sCtx.fill();
+      for (let wedge = 0; wedge < 8; wedge++) {
+        sCtx.fillStyle = parasolColors[i][wedge % 2];
+        sCtx.beginPath();
+        sCtx.moveTo(psx, psy);
+        sCtx.arc(psx, psy, 10, (wedge * Math.PI) / 4, ((wedge + 1) * Math.PI) / 4);
+        sCtx.closePath();
+        sCtx.fill();
+      }
+    }
+    const boardColors = ["#ff4757", "#ffa502", "#fffa65", "#7bed9f", "#70a1ff", "#ff6b81"];
+    for (let i = 0; i < 6; i++) {
+      sCtx.fillStyle = boardColors[i];
+      drawRoundRect(sCtx, px + 6, py + 24 + i * 16, 8, 11, 2);
+      sCtx.fill();
+    }
+
+    // 5. 幼児用まるプール
+    const mp = dynamicProps.miniPool;
+    sCtx.fillStyle = "#d5ece8";
+    sCtx.beginPath();
+    sCtx.arc(mp.x, mp.y, mp.r + 8, 0, Math.PI * 2);
+    sCtx.fill();
+    sCtx.fillStyle = "#54d6ff";
+    sCtx.beginPath();
+    sCtx.arc(mp.x, mp.y, mp.r, 0, Math.PI * 2);
+    sCtx.fill();
+    sCtx.strokeStyle = "#22a6d4";
+    sCtx.lineWidth = 2.5;
+    sCtx.stroke();
+    sCtx.fillStyle = "#ff6b6b";
+    drawRoundRect(sCtx, mp.x - mp.r - 8, mp.y - 6, 18, 12, 3);
+    sCtx.fill();
+
+    // 6. 体育館
+    const gx = sx + 480, gy = sy + 272, gw = 196, gh = 162;
+    sCtx.fillStyle = "rgba(0,0,0,0.16)";
+    drawRoundRect(sCtx, gx + 6, gy + 7, gw, gh, 16);
+    sCtx.fill();
+    sCtx.fillStyle = "#3ca370";
+    drawRoundRect(sCtx, gx, gy, gw, gh, 16);
+    sCtx.fill();
+    sCtx.strokeStyle = "#2d8258";
+    sCtx.lineWidth = 3;
+    for (let rx = gx + 22; rx < gx + gw - 15; rx += 22) {
+      sCtx.beginPath();
+      sCtx.moveTo(rx, gy + 6);
+      sCtx.lineTo(rx, gy + gh - 6);
+      sCtx.stroke();
+    }
+    sCtx.fillStyle = "#f4c987";
+    drawRoundRect(sCtx, gx + 36, gy + 36, gw - 72, gh - 72, 8);
+    sCtx.fill();
+    sCtx.strokeStyle = "#ffffff";
+    sCtx.lineWidth = 2;
+    sCtx.strokeRect(gx + 46, gy + 46, gw - 92, gh - 92);
+    sCtx.beginPath();
+    sCtx.arc(gx + gw * 0.5, gy + gh * 0.5, 16, 0, Math.PI * 2);
+    sCtx.stroke();
+
+    // 7. 時計台ロータリー広場
+    const ct = dynamicProps.clockTower;
+    sCtx.fillStyle = "#d4c3a3";
+    sCtx.beginPath();
+    sCtx.arc(ct.x, ct.y, ct.r + 14, 0, Math.PI * 2);
+    sCtx.fill();
+    sCtx.fillStyle = "#76c893";
+    sCtx.beginPath();
+    sCtx.arc(ct.x, ct.y, ct.r + 6, 0, Math.PI * 2);
+    sCtx.fill();
+    sCtx.fillStyle = "#fffdf7";
+    sCtx.beginPath();
+    sCtx.arc(ct.x, ct.y, ct.r, 0, Math.PI * 2);
+    sCtx.fill();
+    sCtx.strokeStyle = "#e07a5f";
+    sCtx.lineWidth = 4;
+    sCtx.stroke();
+
+    // 8. ガラス温室・植物園
+    const ghx = sx + 486, ghy = sy + 188, ghw = 92, ghh = 64;
+    sCtx.fillStyle = "#a8e6cf";
+    drawRoundRect(sCtx, ghx, ghy, ghw, ghh, 10);
+    sCtx.fill();
+    sCtx.strokeStyle = "#ffffff";
+    sCtx.lineWidth = 2.5;
+    drawRoundRect(sCtx, ghx, ghy, ghw, ghh, 10);
+    sCtx.stroke();
+    for (let p = 0; p < 3; p++) {
+      sCtx.fillStyle = "#4caf50";
+      drawRoundRect(sCtx, ghx + 10 + p * 26, ghy + 12, 20, 40, 5);
+      sCtx.fill();
+    }
+    sCtx.strokeStyle = "rgba(255,255,255,0.75)";
+    sCtx.beginPath();
+    sCtx.moveTo(ghx, ghy + ghh * 0.5);
+    sCtx.lineTo(ghx + ghw, ghy + ghh * 0.5);
+    sCtx.stroke();
+
+    // 9. 飼育小屋 & うさぎ広場
+    const hx = sx + 594, hy = sy + 188, hw = 78, hh = 64;
+    sCtx.fillStyle = "#e8d5b5";
+    drawRoundRect(sCtx, hx, hy, hw, hh, 10);
+    sCtx.fill();
+    sCtx.strokeStyle = "#b58b59";
+    sCtx.lineWidth = 2.5;
+    sCtx.setLineDash([5, 4]);
+    drawRoundRect(sCtx, hx + 2, hy + 2, hw - 4, hh - 4, 9);
+    sCtx.stroke();
+    sCtx.setLineDash([]);
+    sCtx.fillStyle = "#f39c12";
+    drawRoundRect(sCtx, hx + 8, hy + 10, 30, 24, 5);
+    sCtx.fill();
+    [[hx + 52, hy + 24], [hx + 60, hy + 44], [hx + 34, hy + 48]].forEach(([rx, ry]) => {
+      sCtx.fillStyle = "#ffffff";
+      sCtx.beginPath();
+      sCtx.arc(rx, ry, 4.5, 0, Math.PI * 2);
+      sCtx.fill();
+    });
+
+    // 10. 遊具広場・砂場
+    const pgx = sx + 34, pgy = sy + 136, pgw = 165, pgh = 82;
+    sCtx.fillStyle = "#f6d799";
+    drawRoundRect(sCtx, pgx, pgy, 72, pgh, 14);
+    sCtx.fill();
+    sCtx.strokeStyle = "#e5b96e";
+    sCtx.lineWidth = 3;
+    drawRoundRect(sCtx, pgx, pgy, 72, pgh, 14);
+    sCtx.stroke();
+    sCtx.fillStyle = "#ff6b6b";
+    drawRoundRect(sCtx, pgx + 18, pgy + 16, 36, 14, 5);
+    sCtx.fill();
+    sCtx.fillStyle = "#ffd166";
+    sCtx.fillRect(pgx + 14, pgy + 14, 10, 18);
+
+    const jx = pgx + 88, jy = pgy + 10;
+    sCtx.strokeStyle = "#118ab2";
+    sCtx.lineWidth = 2.5;
+    for (let gi = 0; gi <= 3; gi++) {
+      sCtx.beginPath();
+      sCtx.moveTo(jx + gi * 10, jy);
+      sCtx.lineTo(jx + gi * 10, jy + 30);
+      sCtx.stroke();
+      sCtx.beginPath();
+      sCtx.moveTo(jx, jy + gi * 10);
+      sCtx.lineTo(jx + 30, jy + gi * 10);
+      sCtx.stroke();
+    }
+    sCtx.strokeStyle = "#ef476f";
+    sCtx.lineWidth = 3;
+    sCtx.beginPath();
+    sCtx.moveTo(pgx + 134, pgy + 12);
+    sCtx.lineTo(pgx + 134, pgy + 68);
+    sCtx.stroke();
+    sCtx.fillStyle = "#ffd166";
+    sCtx.fillRect(pgx + 128, pgy + 22, 12, 10);
+    sCtx.fillRect(pgx + 128, pgy + 46, 12, 10);
+
+    // 小物: 花壇 8個 + ベンチ 6脚 + 木 18本
+    const flowerBeds = [
+      [sx + 216, sy + 136], [sx + 252, sy + 136],
+      [sx + 216, sy + 168], [sx + 252, sy + 168],
+      [sx + 392, sy + 164], [sx + 392, sy + 204],
+      [sx + 296, sy + 130], [sx + 436, sy + 130]
+    ];
+    const petalPalette = ["#ff6b81", "#ffd32a", "#ff9ff3", "#ff7f50"];
+    flowerBeds.forEach(([fbx, fby], idx) => {
+      sCtx.fillStyle = "#8d6e63";
+      drawRoundRect(sCtx, fbx, fby, 26, 18, 5);
+      sCtx.fill();
+      sCtx.fillStyle = "#6ab04c";
+      drawRoundRect(sCtx, fbx + 2, fby + 2, 22, 14, 4);
+      sCtx.fill();
+      for (let fl = 0; fl < 4; fl++) {
+        sCtx.fillStyle = petalPalette[(idx + fl) % petalPalette.length];
+        sCtx.beginPath();
+        sCtx.arc(fbx + 6 + fl * 5, fby + 9 + (fl % 2 === 0 ? -2 : 2), 2.6, 0, Math.PI * 2);
+        sCtx.fill();
+      }
+    });
+
+    const benches = [
+      [sx + 302, sy + 178], [sx + 368, sy + 178],
+      [sx + 302, sy + 218], [sx + 368, sy + 218],
+      [sx + 462, sy + 260], [sx + 462, sy + 304]
+    ];
+    benches.forEach(([bx, by]) => {
+      sCtx.fillStyle = "#a47148";
+      drawRoundRect(sCtx, bx, by, 18, 7, 2);
+      sCtx.fill();
+      sCtx.fillStyle = "#6f4e37";
+      sCtx.fillRect(bx + 2, by + 1, 14, 2);
+    });
+
+    const treePositions = [
+      [sx + 16, sy + 18, true], [sx + 16, sy + 72, false], [sx + 16, sy + 124, true],
+      [sx + 16, sy + 190, false], [sx + 312, sy + 24, true], [sx + 454, sy + 24, false],
+      [sx + 454, sy + 64, true], [sx + 686, sy + 182, false], [sx + 686, sy + 236, true],
+      [sx + 686, sy + 296, false], [sx + 686, sy + 368, false], [sx + 686, sy + 432, true],
+      [sx + 466, sy + 438, false], [sx + 250, sy + 226, true], [sx + 210, sy + 212, false],
+      [sx + 120, sy + 226, false], [sx + 56, sy + 444, true], [sx + 390, sy + 444, false]
+    ];
+    dynamicProps.trees = treePositions.map(([tx, ty, isSakura], idx) => ({
+      x: tx,
+      y: ty,
+      isSakura,
+      phase: idx * 0.7
+    }));
+
+    dynamicProps.trees.forEach(tr => {
+      sCtx.fillStyle = "rgba(0,0,0,0.16)";
+      sCtx.beginPath();
+      sCtx.arc(tr.x + 3, tr.y + 3, 12, 0, Math.PI * 2);
+      sCtx.fill();
+
+      sCtx.fillStyle = tr.isSakura ? "#ff9ebb" : "#4ea854";
+      sCtx.beginPath();
+      sCtx.arc(tr.x, tr.y, 12, 0, Math.PI * 2);
+      sCtx.fill();
+
+      sCtx.fillStyle = tr.isSakura ? "#ffc2d4" : "#72cc72";
+      sCtx.beginPath();
+      sCtx.arc(tr.x - 3, tr.y - 3, 7, 0, Math.PI * 2);
+      sCtx.fill();
+    });
+
+    sCtx.restore();
+  }
+  bakeSchoolTexture();
+
+  // =========================================================
+  // 切断のたびに1段ずつ進む空と海の5段階カラーパレット
+  // (昼 -> 夕方 -> 夕焼け -> 宵の口 -> 夜の星空)
+  // =========================================================
+  const STAGES = [
+    {
+      // 段階0: 昼 (真っ青な空とエメラルドブルーの海)
+      skyTop: [74, 182, 255],
+      skyHorizon: [195, 240, 255],
+      seaTop: [22, 172, 218],
+      seaBottom: [11, 108, 166],
+      horizonGlow: [255, 255, 255],
+      sunY: 82,
+      sunColor: [255, 244, 160],
+      sunAlpha: 1.0,
+      moonAlpha: 0.0,
+      ambientTint: [255, 255, 255, 0.0],
+      cloudColor: [255, 255, 255],
+      starAlpha: 0.0,
+      speedMult: 1.0
+    },
+    {
+      // 段階1: 夕方 (黄金色が差し込むアンバーの空と温かみのある海)
+      skyTop: [78, 134, 210],
+      skyHorizon: [255, 212, 132],
+      seaTop: [46, 142, 184],
+      seaBottom: [22, 86, 138],
+      horizonGlow: [255, 214, 125],
+      sunY: 102,
+      sunColor: [255, 205, 95],
+      sunAlpha: 1.0,
+      moonAlpha: 0.0,
+      ambientTint: [255, 190, 95, 0.14],
+      cloudColor: [255, 238, 205],
+      starAlpha: 0.0,
+      speedMult: 1.40
+    },
+    {
+      // 段階2: 夕焼け (真っ赤〜オレンジに燃える夕焼け空と茜色の海)
+      skyTop: [168, 52, 92],
+      skyHorizon: [255, 126, 62],
+      seaTop: [224, 96, 74],
+      seaBottom: [92, 48, 104],
+      horizonGlow: [255, 156, 75],
+      sunY: 128,
+      sunColor: [255, 98, 54],
+      sunAlpha: 0.95,
+      moonAlpha: 0.15,
+      ambientTint: [255, 110, 55, 0.24],
+      cloudColor: [255, 176, 132],
+      starAlpha: 0.18,
+      speedMult: 1.85
+    },
+    {
+      // 段階3: 宵の口 (紫〜群青のトワイライトと三日月・一番星)
+      skyTop: [36, 36, 98],
+      skyHorizon: [176, 78, 134],
+      seaTop: [82, 58, 134],
+      seaBottom: [24, 30, 78],
+      horizonGlow: [195, 102, 152],
+      sunY: 156,
+      sunColor: [255, 80, 60],
+      sunAlpha: 0.0,
+      moonAlpha: 0.85,
+      ambientTint: [90, 68, 160, 0.26],
+      cloudColor: [176, 145, 196],
+      starAlpha: 0.65,
+      speedMult: 2.32
+    },
+    {
+      // 段階4: 夜の星空 (満天の星空と月明かりが映る濃紺の夜の海)
+      skyTop: [9, 15, 44],
+      skyHorizon: [28, 48, 98],
+      seaTop: [18, 36, 82],
+      seaBottom: [7, 15, 40],
+      horizonGlow: [90, 135, 215],
+      sunY: 170,
+      sunColor: [255, 80, 60],
+      sunAlpha: 0.0,
+      moonAlpha: 1.0,
+      ambientTint: [20, 38, 92, 0.32],
+      cloudColor: [110, 130, 176],
+      starAlpha: 1.0,
+      speedMult: 2.85
+    }
+  ];
+
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function lerpColor(c1, c2, t) {
+    return [
+      Math.round(lerp(c1[0], c2[0], t)),
+      Math.round(lerp(c1[1], c2[1], t)),
+      Math.round(lerp(c1[2], c2[2], t))
+    ];
+  }
+
+  // =========================================================
+  // 海の生き物・船 (16個 >= 5個) & 雲 (10個 >= 8個、学校を隠さない配置)
+  // =========================================================
+  const fishes = [];
+  const fishPalette = ["#ff7f50", "#ffd166", "#ff6b81", "#7bed9f", "#70a1ff", "#ffa502", "#ff9ff3", "#feca57", "#48dbfb", "#ff6348"];
+  for (let i = 0; i < 10; i++) {
+    fishes.push({
+      x: Math.random() * WORLD_W,
+      y: HORIZON_Y + 30 + Math.random() * (WORLD_H - HORIZON_Y - 50),
+      angle: Math.random() * Math.PI * 2,
+      speed: 30 + Math.random() * 32,
+      turnSpeed: (Math.random() - 0.5) * 0.7,
+      size: 9 + Math.random() * 6,
+      color: fishPalette[i % fishPalette.length],
+      tailPhase: Math.random() * Math.PI * 2
+    });
+  }
+
+  const turtles = [
+    { x: 115, y: 580, angle: -0.35, speed: 18, phase: 0 },
+    { x: 1055, y: 290, angle: 2.5, speed: 17, phase: 2.1 }
+  ];
+
+  const boats = [
+    { x: 105, y: 180, vx: 18, vy: 2, color: "#ff6b6b", sail: "#ffffff", phase: 0.2 },
+    { x: 1060, y: 715, vx: -17, vy: -2, color: "#4ecdc4", sail: "#fff9db", phase: 1.8 },
+    { x: 240, y: 750, vx: 21, vy: 1, color: "#ffd166", sail: "#ffffff", phase: 3.4 },
+    { x: 1040, y: 178, vx: -15, vy: 3, color: "#a55eea", sail: "#ffffff", phase: 4.7 }
+  ];
+
+  // 雲10個: 7個は上空(空と水平線付近)、2個は学校より下の外海、1個だけ学校上をたまに薄く小さく通る雲
+  const clouds = [];
+  for (let i = 0; i < 7; i++) {
+    clouds.push({
+      x: (WORLD_W / 7) * i + Math.random() * 80,
+      y: 68 + (i % 3) * 20 + Math.random() * 8,
+      scale: 0.58 + (i % 3) * 0.14,
+      speed: 12 + (i % 4) * 3.5,
+      alpha: 0.86,
+      isWisp: false,
+      puffs: [
+        { ox: -26, oy: 4, r: 18 },
+        { ox: 0, oy: -5, r: 24 },
+        { ox: 26, oy: 3, r: 19 },
+        { ox: 10, oy: 9, r: 16 }
+      ]
+    });
+  }
+  for (let i = 0; i < 2; i++) {
+    clouds.push({
+      x: 180 + i * 580,
+      y: 742 + i * 34,
+      scale: 0.62 + i * 0.1,
+      speed: 11 + i * 4,
+      alpha: 0.65,
+      isWisp: false,
+      puffs: [
+        { ox: -26, oy: 4, r: 18 },
+        { ox: 0, oy: -5, r: 23 },
+        { ox: 26, oy: 3, r: 18 }
+      ]
+    });
+  }
+  // 学校の上をたまに通る、ごく薄くて小さい雲 1個
+  clouds.push({
+    x: -240,
+    y: SCHOOL_Y + 150,
+    scale: 0.34,
+    speed: 22,
+    alpha: 0.18,
+    isWisp: true,
+    puffs: [
+      { ox: -20, oy: 2, r: 16 },
+      { ox: 2, oy: -3, r: 20 },
+      { ox: 22, oy: 2, r: 15 }
+    ]
+  });
+
+  // 空の星と海面に映る星
+  const skyStars = [];
+  for (let i = 0; i < 52; i++) {
+    skyStars.push({
+      x: Math.random() * WORLD_W,
+      y: 12 + Math.random() * (HORIZON_Y - 18),
+      r: 1.0 + Math.random() * 1.8,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+  const seaStars = [];
+  for (let i = 0; i < 65; i++) {
+    seaStars.push({
+      x: Math.random() * WORLD_W,
+      y: HORIZON_Y + 12 + Math.random() * (WORLD_H - HORIZON_Y - 20),
+      r: 1.0 + Math.random() * 1.7,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+
+  const waves = [];
+  for (let i = 0; i < 34; i++) {
+    waves.push({
+      x: Math.random() * WORLD_W,
+      y: HORIZON_Y + 18 + Math.random() * (WORLD_H - HORIZON_Y - 30),
+      w: 26 + Math.random() * 34,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+
+  // =========================================================
+  // ゲーム状態管理 (蓄積2種: 海中・海面の残骸 & 明るい上帯の大きなハサミ記録)
+  // =========================================================
+  let currentPoly = createInitialSchoolPolygon();
+  let roundCutCount = 0;
+  let totalCutHistory = [];    // 上部の明るい記録帯に大きく並ぶハサミ配列
+  let flyingScissors = [];     // 切断地点から記録帯へ飛んでいくハサミ演出
+  let sunkenPieces = [];       // 海中に半透明で残り続ける校舎・プールのかけら
+  let floatingRemnants = [];   // 海面にぷかぷか浮いて溜まる机・ビート板・パラソル等の残骸
+  let activeSinking = [];      // 現在沈んでいる途中のかけら
+  let bubbles = [];            // 水泡パーティクル
+  let cutFlashes = [];         // 切断線フラッシュ
+  let stageRipples = [];       // 時間帯が進む瞬間の水平線光の波
+  let fireworks = [];          // クリア花火
+
+  let targetStageValue = 0;
+  let currentStageValue = 0;
+
+  let gamePhase = "playing"; // "playing" | "celebration" | "respawning"
+  let phaseTimer = 0;
+  let schoolRiseProgress = 1.0;
+  let idleHintTimer = 0;
+  let hasEverCut = false;
+
+  // 校長先生 (1.5倍サイズ + 足元の明るい輪 + 小さな旗)
+  const principal = {
+    x: SCHOOL_X + 340,
+    y: SCHOOL_Y + 245,
+    vx: 76,
+    vy: 52,
+    baseSpeed: 90,
+    angle: 0,
+    stepPhase: 0,
+    hopTimer: 0,
+    surprisedTimer: 0,
+    cheerPhase: 0
+  };
+
+  const drag = {
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    currX: 0,
+    currY: 0,
+    lastSnipDist: 0,
+    validSplit: null
+  };
+
+  // =========================================================
+  // 記録帯スロット位置計算ヘルパー
+  // =========================================================
+  const STRIP_RECT = { x: 24, y: 8, w: WORLD_W - 48, h: 46 };
+  const SCISSOR_PALETTE = [
+    "#ff3b5a", "#ff8c1a", "#20bf6b", "#0fb9b1",
+    "#3867d6", "#8854d0", "#eb3b5a", "#fa8231"
+  ];
+
+  function getScissorsSlotPos(index, totalCount) {
+    const startX = STRIP_RECT.x + 38;
+    const availW = STRIP_RECT.w - 72;
+    const count = Math.max(1, totalCount);
+    const step = count <= 21 ? 50 : Math.max(16, availW / count);
+    return {
+      x: startX + index * step,
+      y: STRIP_RECT.y + STRIP_RECT.h * 0.5
+    };
+  }
+
+  // =========================================================
+  // 校長先生の移動・境界反射ロジック
+  // =========================================================
+  function keepPrincipalInsidePoly(dt) {
+    const poly = currentPoly;
+    const n = poly.length;
+    const area = polygonArea(poly);
+    const perim = Math.max(1, polygonPerimeter(poly));
+    const approxInradius = (2 * area) / perim;
+    const margin = Math.min(20, Math.max(4.5, approxInradius * 0.40));
+    const centroid = polygonCentroid(poly);
+
+    let bounced = false;
+    for (let i = 0; i < n; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % n];
+      const ex = b.x - a.x;
+      const ey = b.y - a.y;
+      const elen = Math.hypot(ex, ey);
+      if (elen < 1e-4) continue;
+
+      let inx = -ey / elen;
+      let iny = ex / elen;
+      if ((centroid.x - a.x) * inx + (centroid.y - a.y) * iny < 0) {
+        inx = -inx;
+        iny = -iny;
+      }
+
+      const distToEdge = (principal.x - a.x) * inx + (principal.y - a.y) * iny;
+      if (distToEdge < margin) {
+        principal.x += inx * (margin - distToEdge + 0.5);
+        principal.y += iny * (margin - distToEdge + 0.5);
+
+        const vDotN = principal.vx * inx + principal.vy * iny;
+        if (vDotN < 0) {
+          principal.vx -= 2 * vDotN * inx;
+          principal.vy -= 2 * vDotN * iny;
+          const jitter = (Math.random() - 0.5) * 0.55;
+          const cosJ = Math.cos(jitter), sinJ = Math.sin(jitter);
+          const rvx = principal.vx * cosJ - principal.vy * sinJ;
+          const rvy = principal.vx * sinJ + principal.vy * cosJ;
+          principal.vx = rvx;
+          principal.vy = rvy;
+          bounced = true;
+        }
+      }
+    }
+
+    if (!pointInConvexPoly(principal, poly)) {
+      principal.x = lerp(principal.x, centroid.x, 0.5);
+      principal.y = lerp(principal.y, centroid.y, 0.5);
+      if (!pointInConvexPoly(principal, poly)) {
+        principal.x = centroid.x;
+        principal.y = centroid.y;
+      }
+    }
+
+    if (!bounced && Math.random() < dt * 1.4) {
+      const turn = (Math.random() - 0.5) * 1.1;
+      const c = Math.cos(turn), s = Math.sin(turn);
+      const nvx = principal.vx * c - principal.vy * s;
+      const nvy = principal.vx * s + principal.vy * c;
+      principal.vx = nvx;
+      principal.vy = nvy;
+    }
+  }
+
+  // =========================================================
+  // 沈んだ場所に応じた海面浮遊残骸 (机・ビート板・パラソル・浮き輪等) の生成
+  // =========================================================
+  function spawnFloatingRemnantsForPiece(poly, driftX, driftY) {
+    const c = polygonCentroid(poly);
+    const area = polygonArea(poly);
+    const count = Math.min(7, Math.max(3, Math.round(area / 28000) + 2));
+
+    for (let i = 0; i < count; i++) {
+      const v = poly[Math.floor(Math.random() * poly.length)];
+      const t = 0.25 + Math.random() * 0.6;
+      let fx = lerp(c.x, v.x, t) + driftX + (Math.random() - 0.5) * 28;
+      let fy = lerp(c.y, v.y, t) + driftY + (Math.random() - 0.5) * 28;
+      fx = Math.max(42, Math.min(WORLD_W - 42, fx));
+      fy = Math.max(HORIZON_Y + 22, Math.min(WORLD_H - 28, fy));
+
+      // 元の校内位置に応じた種類の小物が海面にぷかぷか浮く
+      const origX = c.x - SCHOOL_X;
+      const origY = c.y - SCHOOL_Y;
+      let kind = "desk";
+      const r = Math.random();
+      if (origX > 430 && origY < 185) {
+        kind = r < 0.45 ? "kickboard" : (r < 0.8 ? "parasol" : "ring");
+      } else if (origX < 340 && origY < 150) {
+        kind = r < 0.65 ? "desk" : "book";
+      } else if (origY > 230 && origX < 460) {
+        kind = r < 0.5 ? "ball" : "cone";
+      } else {
+        const mix = ["desk", "kickboard", "flower", "ring", "parasol"];
+        kind = mix[Math.floor(Math.random() * mix.length)];
+      }
+
+      const colors = ["#ff5252", "#ffa502", "#2ed573", "#1e90ff", "#ff6b81", "#ffd32a"];
+      floatingRemnants.push({
+        x: fx,
+        y: fy,
+        targetX: fx,
+        targetY: fy,
+        kind,
+        color: colors[Math.floor(Math.random() * colors.length)],
+        angle: (Math.random() - 0.5) * 1.4,
+        phase: Math.random() * Math.PI * 2,
+        pop: 0.01
+      });
+    }
+
+    if (floatingRemnants.length > 110) {
+      floatingRemnants.splice(0, floatingRemnants.length - 110);
+    }
+  }
+
+  function spawnPolygonBubbles(poly, count, ox = 0, oy = 0) {
+    const c = polygonCentroid(poly);
+    const n = poly.length;
+    for (let i = 0; i < count; i++) {
+      const edgeIdx = Math.floor(Math.random() * n);
+      const p1 = poly[edgeIdx];
+      const p2 = poly[(edgeIdx + 1) % n];
+      const t = Math.random();
+      const bx = lerp(lerp(p1.x, p2.x, t), c.x, Math.random() * 0.45) + ox;
+      const by = lerp(lerp(p1.y, p2.y, t), c.y, Math.random() * 0.45) + oy;
+      bubbles.push({
+        x: bx,
+        y: by,
+        vx: (Math.random() - 0.5) * 26,
+        vy: -14 - Math.random() * 30,
+        r: 2.8 + Math.random() * 6.8,
+        life: 1.0,
+        decay: 0.42 + Math.random() * 0.5
+      });
+    }
+  }
+
+  // 新しい学校が浮上する際、学校真下に隠れそうな過去の残骸を周囲の海へ潮の流れで押し出して常に見えるようにする
+  function pushDebrisAroundFullSchool() {
+    const cx = SCHOOL_X + SCHOOL_W * 0.5;
+    const cy = SCHOOL_Y + SCHOOL_H * 0.5;
+    const minX = SCHOOL_X - 18, maxX = SCHOOL_X + SCHOOL_W + 18;
+    const minY = SCHOOL_Y - 14, maxY = SCHOOL_Y + SCHOOL_H + 18;
+
+    for (const sp of sunkenPieces) {
+      const px = sp.center.x + sp.offsetX;
+      const py = sp.center.y + sp.offsetY;
+      if (px > minX && px < maxX && py > minY && py < maxY) {
+        const dx = px - cx;
+        const dy = py - cy;
+        if (Math.abs(dx) / (SCHOOL_W * 0.5) >= Math.abs(dy) / (SCHOOL_H * 0.5)) {
+          const targetX = dx >= 0 ? maxX + 35 + Math.random() * 85 : minX - 35 - Math.random() * 85;
+          sp.targetOffsetX = Math.max(55, Math.min(WORLD_W - 55, targetX)) - sp.center.x;
+        } else {
+          const targetY = dy >= 0
+            ? Math.min(WORLD_H - 42, maxY + 32 + Math.random() * 65)
+            : Math.max(HORIZON_Y + 26, minY - 22 - Math.random() * 18);
+          sp.targetOffsetY = targetY - sp.center.y;
+        }
+      }
+    }
+
+    for (const fr of floatingRemnants) {
+      if (fr.targetX > minX && fr.targetX < maxX && fr.targetY > minY && fr.targetY < maxY) {
+        const dx = fr.targetX - cx;
+        const dy = fr.targetY - cy;
+        if (Math.abs(dx) / (SCHOOL_W * 0.5) >= Math.abs(dy) / (SCHOOL_H * 0.5)) {
+          fr.targetX = dx >= 0
+            ? Math.min(WORLD_W - 36, maxX + 24 + Math.random() * 110)
+            : Math.max(36, minX - 24 - Math.random() * 110);
+        } else {
+          fr.targetY = dy >= 0
+            ? Math.min(WORLD_H - 28, maxY + 24 + Math.random() * 80)
+            : Math.max(HORIZON_Y + 20, minY - 18 - Math.random() * 20);
+        }
+      }
+    }
+  }
+
+  // =========================================================
+  // 切断実行・連鎖・蓄積・時間帯1段階進行
+  // =========================================================
+  function executeCut(splitResult, A) {
+    if (gamePhase !== "playing") return;
+
+    const { left, right, areaL, areaR, nx, ny, intersections } = splitResult;
+
+    // 校長先生が切断線ギリギリにいるときは安全な側へぴょんと飛び退く
+    let signedDist = nx * (principal.y - A.y) - ny * (principal.x - A.x);
+    if (Math.abs(signedDist) < 22) {
+      const preferLeft = areaL >= areaR;
+      const targetPoly = preferLeft ? left : right;
+      const targetCenter = polygonCentroid(targetPoly);
+      const moveDirX = targetCenter.x - principal.x;
+      const moveDirY = targetCenter.y - principal.y;
+      const mLen = Math.hypot(moveDirX, moveDirY) || 1;
+      principal.x += (moveDirX / mLen) * Math.min(26, mLen * 0.7);
+      principal.y += (moveDirY / mLen) * Math.min(26, mLen * 0.7);
+      if (!pointInConvexPoly(principal, targetPoly)) {
+        principal.x = targetCenter.x;
+        principal.y = targetCenter.y;
+      }
+      principal.hopTimer = 0.38;
+      principal.surprisedTimer = 0.75;
+      playPrincipalHop();
+      signedDist = preferLeft ? 12 : -12;
+    }
+
+    let keepPoly = signedDist >= 0 ? left : right;
+    let sinkPoly = signedDist >= 0 ? right : left;
+    let keepArea = signedDist >= 0 ? areaL : areaR;
+
+    const keepInradius = (2 * keepArea) / Math.max(1, polygonPerimeter(keepPoly));
+    if (keepInradius < 7.5 && keepArea < 1400) {
+      const altPoly = sinkPoly;
+      const altArea = signedDist >= 0 ? areaR : areaL;
+      if (altArea > keepArea) {
+        sinkPoly = keepPoly;
+        keepPoly = altPoly;
+        keepArea = altArea;
+        const altC = polygonCentroid(keepPoly);
+        principal.x = altC.x;
+        principal.y = altC.y;
+        principal.hopTimer = 0.42;
+        principal.surprisedTimer = 0.75;
+        playPrincipalHop();
+      }
+    }
+
+    hasEverCut = true;
+    idleHintTimer = 0;
+    roundCutCount++;
+
+    // 上部記録帯へ大きなハサミが1つ飛んでいって溜まる！
+    const newIndex = totalCutHistory.length;
+    const newColor = SCISSOR_PALETTE[newIndex % SCISSOR_PALETTE.length];
+    const cutMidX = (intersections[0].x + intersections[1].x) * 0.5;
+    const cutMidY = (intersections[0].y + intersections[1].y) * 0.5;
+
+    totalCutHistory.push({
+      color: newColor,
+      pop: 1.0,
+      ready: false,
+      isStar: (newIndex % 5 === 4)
+    });
+
+    const slotPos = getScissorsSlotPos(newIndex, totalCutHistory.length);
+    flyingScissors.push({
+      startX: cutMidX,
+      startY: cutMidY,
+      targetX: slotPos.x,
+      targetY: slotPos.y,
+      color: newColor,
+      t: 0,
+      targetIdx: newIndex
+    });
+
+    playScissorsCut();
+    playSinkBubbles();
+
+    // 沈む側のかけらが残った学校の外側の海へしっかり離れて沈み、海中に見える形で残る
+    const keepCenter = polygonCentroid(keepPoly);
+    const sinkCenter = polygonCentroid(sinkPoly);
+    let pushX = sinkCenter.x - keepCenter.x;
+    let pushY = sinkCenter.y - keepCenter.y;
+    const pLen = Math.hypot(pushX, pushY) || 1;
+    pushX /= pLen;
+    pushY /= pLen;
+
+    const driftDist = 62 + Math.random() * 34;
+    let driftX = pushX * driftDist;
+    let driftY = pushY * driftDist;
+
+    // 画面外や空領域にはみ出さないようクランプ
+    const destX = Math.max(58, Math.min(WORLD_W - 58, sinkCenter.x + driftX));
+    const destY = Math.max(HORIZON_Y + 36, Math.min(WORLD_H - 42, sinkCenter.y + driftY));
+    driftX = destX - sinkCenter.x;
+    driftY = destY - sinkCenter.y;
+
+    const rot = (Math.random() - 0.5) * 0.24;
+
+    activeSinking.push({
+      poly: sinkPoly,
+      center: sinkCenter,
+      driftX,
+      driftY,
+      rot,
+      progress: 0,
+      wobbleSeed: Math.random() * Math.PI * 2
+    });
+
+    spawnPolygonBubbles(sinkPoly, 30);
+    spawnFloatingRemnantsForPiece(sinkPoly, driftX, driftY);
+
+    cutFlashes.push({
+      p1: intersections[0],
+      p2: intersections[1],
+      life: 1.0
+    });
+
+    currentPoly = keepPoly;
+    keepPrincipalInsidePoly(0.016);
+
+    // 切断のたびに空と海の色が 昼(0)→夕方(1)→夕焼け(2)→宵(3)→夜(4) へ必ず1段ずつ進む！
+    const prevStage = Math.round(targetStageValue);
+    targetStageValue = Math.min(4, roundCutCount);
+    if (Math.round(targetStageValue) > prevStage) {
+      stageRipples.push({ life: 1.0 });
+    }
+
+    if (keepArea <= TATAMI_AREA_THRESHOLD || roundCutCount >= 8) {
+      startCelebration();
+    }
+  }
+
+  function spawnFirework(x, y) {
+    const hues = [0, 32, 52, 130, 195, 280, 325];
+    const hue = hues[Math.floor(Math.random() * hues.length)];
+    const count = 38;
+    const particles = [];
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.12;
+      const spd = 70 + Math.random() * 120;
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        r: 2.6 + Math.random() * 2.8,
+        hue: hue + (Math.random() - 0.5) * 28,
+        alpha: 1
+      });
+    }
+    fireworks.push({
+      x,
+      y,
+      particles,
+      flash: 1.0
+    });
+    playFireworkSound(Math.random() < 0.55);
+  }
+
+  function startCelebration() {
+    gamePhase = "celebration";
+    phaseTimer = 0;
+    targetStageValue = 4; // 夜の星空で花火！
+    const c = polygonCentroid(currentPoly);
+    principal.x = c.x;
+    principal.y = c.y;
+    principal.hopTimer = 0.5;
+    spawnFirework(WORLD_W * 0.28, WORLD_H * 0.26);
+    spawnFirework(WORLD_W * 0.72, WORLD_H * 0.24);
+  }
+
+  function startNewSchoolRound() {
+    gamePhase = "respawning";
+    phaseTimer = 0;
+    schoolRiseProgress = 0;
+    roundCutCount = 0;
+    currentPoly = createInitialSchoolPolygon();
+    targetStageValue = 0; // 再び明るい昼の空と海へ
+
+    // これまでに沈んだ校舎・プールの残骸が新しい学校の真下に隠れないよう外周の海へ押し出す
+    pushDebrisAroundFullSchool();
+
+    principal.x = SCHOOL_X + 340;
+    principal.y = SCHOOL_Y + 245;
+    const ang = Math.random() * Math.PI * 2;
+    principal.vx = Math.cos(ang) * principal.baseSpeed;
+    principal.vy = Math.sin(ang) * principal.baseSpeed;
+
+    spawnPolygonBubbles(currentPoly, 36);
+    playNewSchoolChime();
+  }
+
+  // =========================================================
+  // タッチ & マウス入力 (タップとドラッグだけ)
+  // =========================================================
+  canvas.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    ensureAudio();
+
+    const pt = screenToWorld(e.clientX, e.clientY);
+
+    if (gamePhase === "celebration") {
+      spawnFirework(pt.x, Math.max(70, pt.y));
+      return;
+    }
+
+    if (gamePhase !== "playing") return;
+    if (drag.active) return;
+
+    drag.active = true;
+    drag.pointerId = e.pointerId;
+    drag.startX = pt.x;
+    drag.startY = pt.y;
+    drag.currX = pt.x;
+    drag.currY = pt.y;
+    drag.lastSnipDist = 0;
+    drag.validSplit = null;
+    idleHintTimer = 0;
+
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+  }, { passive: false });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (!drag.active || e.pointerId !== drag.pointerId) return;
+    e.preventDefault();
+
+    const pt = screenToWorld(e.clientX, e.clientY);
+    drag.currX = pt.x;
+    drag.currY = pt.y;
+
+    const dist = Math.hypot(drag.currX - drag.startX, drag.currY - drag.startY);
+    if (Math.abs(dist - drag.lastSnipDist) > 38) {
+      drag.lastSnipDist = dist;
+      playSnipTick();
+    }
+
+    if (gamePhase === "playing") {
+      drag.validSplit = splitConvexPolygon(
+        currentPoly,
+        { x: drag.startX, y: drag.startY },
+        { x: drag.currX, y: drag.currY }
+      );
+    } else {
+      drag.validSplit = null;
+    }
+  }, { passive: false });
+
+  function finishPointer(e) {
+    if (!drag.active || e.pointerId !== drag.pointerId) return;
+    e.preventDefault();
+
+    const pt = screenToWorld(e.clientX, e.clientY);
+    drag.currX = pt.x;
+    drag.currY = pt.y;
+
+    if (gamePhase === "playing") {
+      const split = splitConvexPolygon(
+        currentPoly,
+        { x: drag.startX, y: drag.startY },
+        { x: drag.currX, y: drag.currY }
+      );
+      if (split) {
+        executeCut(split, { x: drag.startX, y: drag.startY });
+      }
+    }
+
+    drag.active = false;
+    drag.pointerId = null;
+    drag.validSplit = null;
+  }
+
+  canvas.addEventListener("pointerup", finishPointer, { passive: false });
+  canvas.addEventListener("pointercancel", finishPointer, { passive: false });
+
+  // =========================================================
+  // メイン更新ループ (放置しても常に生き生き動き続ける)
+  // =========================================================
+  let lastTime = performance.now();
+  let worldTime = 0;
+
+  function update(dt) {
+    worldTime += dt;
+
+    // 切断ごとの空・海ステージ遷移をキビキビ滑らかに反映
+    currentStageValue += (targetStageValue - currentStageValue) * Math.min(1, dt * 3.1);
+
+    const sIdx = Math.min(STAGES.length - 2, Math.max(0, Math.floor(currentStageValue)));
+    const sFrac = currentStageValue - sIdx;
+    const speedMult = lerp(STAGES[sIdx].speedMult, STAGES[sIdx + 1].speedMult, sFrac);
+
+    // 魚たちの遊泳 (海エリア内)
+    for (const f of fishes) {
+      f.tailPhase += dt * 11;
+      f.angle += f.turnSpeed * dt;
+      if (Math.random() < dt * 0.9) {
+        f.turnSpeed = (Math.random() - 0.5) * 1.2;
+      }
+      f.x += Math.cos(f.angle) * f.speed * dt;
+      f.y += Math.sin(f.angle) * f.speed * dt;
+      if (f.x < -30) f.x = WORLD_W + 30;
+      if (f.x > WORLD_W + 30) f.x = -30;
+      if (f.y < HORIZON_Y + 20) {
+        f.y = HORIZON_Y + 20;
+        f.angle = Math.abs(f.angle) * 0.5 + 0.3;
+      }
+      if (f.y > WORLD_H + 25) f.y = HORIZON_Y + 35;
+    }
+
+    // ウミガメ
+    for (const tu of turtles) {
+      tu.phase += dt * 3.2;
+      tu.x += Math.cos(tu.angle) * tu.speed * dt;
+      tu.y += Math.sin(tu.angle) * tu.speed * dt;
+      if (tu.x < -40) tu.x = WORLD_W + 40;
+      if (tu.x > WORLD_W + 40) tu.x = -40;
+      if (tu.y < HORIZON_Y + 28) tu.y = WORLD_H - 30;
+      if (tu.y > WORLD_H + 35) tu.y = HORIZON_Y + 36;
+    }
+
+    // 船の航行 (外海をゆったり進む)
+    for (const b of boats) {
+      b.phase += dt * 2.4;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      if (b.x < -50) b.x = WORLD_W + 50;
+      if (b.x > WORLD_W + 50) b.x = -50;
+      if (b.y < HORIZON_Y + 22) b.vy = Math.abs(b.vy);
+      if (b.y > WORLD_H - 22) b.vy = -Math.abs(b.vy);
+    }
+
+    // 雲の流れ (薄い小雲はたまにだけ学校上空を通過する)
+    for (const cl of clouds) {
+      cl.x += cl.speed * dt;
+      if (cl.isWisp) {
+        if (cl.x > WORLD_W + 260) {
+          cl.x = -450; // 間隔をあけてたまに通る
+          cl.y = SCHOOL_Y + 80 + Math.random() * 280;
+        }
+      } else {
+        if (cl.x > WORLD_W + 90) {
+          cl.x = -90;
+        }
+      }
+    }
+
+    // 沈み中のかけら -> 海中の半透明残骸リスト(sunkenPieces)へ蓄積
+    for (let i = activeSinking.length - 1; i >= 0; i--) {
+      const sp = activeSinking[i];
+      sp.progress += dt * 0.56;
+      if (Math.random() < dt * 16 && sp.progress < 0.9) {
+        const ease = 1 - Math.pow(1 - sp.progress, 2);
+        spawnPolygonBubbles(sp.poly, 1, sp.driftX * ease, sp.driftY * ease);
+      }
+      if (sp.progress >= 1.0) {
+        sunkenPieces.push({
+          poly: sp.poly,
+          center: sp.center,
+          offsetX: sp.driftX,
+          offsetY: sp.driftY,
+          targetOffsetX: sp.driftX,
+          targetOffsetY: sp.driftY,
+          rot: sp.rot,
+          scale: 0.90,
+          wobbleSeed: sp.wobbleSeed
+        });
+        if (sunkenPieces.length > 65) {
+          sunkenPieces.shift();
+        }
+        activeSinking.splice(i, 1);
+      }
+    }
+
+    // 海中に溜まった残骸のゆっくりした潮流移動とぷくぷく泡
+    for (const sp of sunkenPieces) {
+      sp.offsetX += (sp.targetOffsetX - sp.offsetX) * Math.min(1, dt * 2.5);
+      sp.offsetY += (sp.targetOffsetY - sp.offsetY) * Math.min(1, dt * 2.5);
+      if (Math.random() < dt * 0.65) {
+        bubbles.push({
+          x: sp.center.x + sp.offsetX + (Math.random() - 0.5) * 32,
+          y: sp.center.y + sp.offsetY + (Math.random() - 0.5) * 32,
+          vx: (Math.random() - 0.5) * 8,
+          vy: -10 - Math.random() * 14,
+          r: 2.0 + Math.random() * 3.2,
+          life: 0.85,
+          decay: 0.55
+        });
+      }
+    }
+
+    // 海面に浮いた小物残骸のぷかぷか更新
+    for (const fr of floatingRemnants) {
+      fr.phase += dt * 2.6;
+      if (fr.pop < 1) fr.pop = Math.min(1, fr.pop + dt * 2.4);
+      fr.x += (fr.targetX - fr.x) * Math.min(1, dt * 2.5);
+      fr.y += (fr.targetY - fr.y) * Math.min(1, dt * 2.5);
+    }
+
+    // 記録帯へ飛んでいくハサミ演出の更新
+    for (let i = flyingScissors.length - 1; i >= 0; i--) {
+      const fs = flyingScissors[i];
+      fs.t += dt * 2.4;
+      const slotPos = getScissorsSlotPos(fs.targetIdx, totalCutHistory.length);
+      fs.targetX = slotPos.x;
+      fs.targetY = slotPos.y;
+      if (fs.t >= 1.0) {
+        if (totalCutHistory[fs.targetIdx]) {
+          totalCutHistory[fs.targetIdx].ready = true;
+          totalCutHistory[fs.targetIdx].pop = 1.0;
+        }
+        playRecordPop();
+        flyingScissors.splice(i, 1);
+      }
+    }
+
+    for (const h of totalCutHistory) {
+      if (h.ready && h.pop > 0) {
+        h.pop = Math.max(0, h.pop - dt * 2.8);
+      }
+    }
+
+    // 泡・フラッシュ・ステージ波紋更新
+    for (let i = bubbles.length - 1; i >= 0; i--) {
+      const bb = bubbles[i];
+      bb.x += bb.vx * dt;
+      bb.y += bb.vy * dt;
+      bb.life -= bb.decay * dt;
+      if (bb.life <= 0) bubbles.splice(i, 1);
+    }
+    for (let i = cutFlashes.length - 1; i >= 0; i--) {
+      cutFlashes[i].life -= dt * 2.8;
+      if (cutFlashes[i].life <= 0) cutFlashes.splice(i, 1);
+    }
+    for (let i = stageRipples.length - 1; i >= 0; i--) {
+      stageRipples[i].life -= dt * 1.4;
+      if (stageRipples[i].life <= 0) stageRipples.splice(i, 1);
+    }
+
+    // フェーズ別更新
+    if (gamePhase === "playing") {
+      if (!hasEverCut && !drag.active) {
+        idleHintTimer += dt;
+      }
+
+      const targetSpd = principal.baseSpeed * speedMult;
+      const curSpd = Math.hypot(principal.vx, principal.vy) || 1;
+      principal.vx = (principal.vx / curSpd) * targetSpd;
+      principal.vy = (principal.vy / curSpd) * targetSpd;
+
+      principal.x += principal.vx * dt;
+      principal.y += principal.vy * dt;
+      keepPrincipalInsidePoly(dt);
+
+      principal.angle = Math.atan2(principal.vy, principal.vx);
+      principal.stepPhase += dt * (9 + speedMult * 5.2);
+
+      if (principal.hopTimer > 0) principal.hopTimer = Math.max(0, principal.hopTimer - dt);
+      if (principal.surprisedTimer > 0) principal.surprisedTimer = Math.max(0, principal.surprisedTimer - dt);
+
+      if (drag.active) {
+        const dx = drag.currX - drag.startX;
+        const dy = drag.currY - drag.startY;
+        const l = Math.hypot(dx, dy);
+        if (l > 20) {
+          const d = Math.abs((dx / l) * (principal.y - drag.startY) - (dy / l) * (principal.x - drag.startX));
+          if (d < 52) {
+            principal.surprisedTimer = Math.max(principal.surprisedTimer, 0.16);
+          }
+        }
+      }
+    } else if (gamePhase === "celebration") {
+      phaseTimer += dt;
+      principal.cheerPhase += dt * 10;
+      const c = polygonCentroid(currentPoly);
+      principal.x = lerp(principal.x, c.x, Math.min(1, dt * 6));
+      principal.y = lerp(principal.y, c.y, Math.min(1, dt * 6));
+
+      if (phaseTimer < 4.4 && Math.random() < dt * 2.7) {
+        spawnFirework(
+          150 + Math.random() * (WORLD_W - 300),
+          90 + Math.random() * (WORLD_H - 310)
+        );
+      }
+      if (phaseTimer >= 5.4) {
+        startNewSchoolRound();
+      }
+    } else if (gamePhase === "respawning") {
+      phaseTimer += dt;
+      schoolRiseProgress = Math.min(1, phaseTimer / 1.25);
+      principal.stepPhase += dt * 8;
+      if (schoolRiseProgress >= 1) {
+        gamePhase = "playing";
+      }
+    }
+
+    // 花火パーティクル更新
+    for (let i = fireworks.length - 1; i >= 0; i--) {
+      const fw = fireworks[i];
+      fw.flash = Math.max(0, fw.flash - dt * 4.5);
+      let alive = 0;
+      for (const p of fw.particles) {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vy += 68 * dt;
+        p.vx *= 0.985;
+        p.vy *= 0.985;
+        p.alpha -= dt * 0.68;
+        if (p.alpha > 0) alive++;
+      }
+      if (alive === 0) fireworks.splice(i, 1);
+    }
+  }
+
+  // =========================================================
+  // 描画処理
+  // =========================================================
+  function getInterpolatedStagePalette() {
+    const idx = Math.min(STAGES.length - 2, Math.max(0, Math.floor(currentStageValue)));
+    const t = currentStageValue - idx;
+    const s1 = STAGES[idx];
+    const s2 = STAGES[idx + 1];
+    return {
+      skyTop: lerpColor(s1.skyTop, s2.skyTop, t),
+      skyHorizon: lerpColor(s1.skyHorizon, s2.skyHorizon, t),
+      seaTop: lerpColor(s1.seaTop, s2.seaTop, t),
+      seaBottom: lerpColor(s1.seaBottom, s2.seaBottom, t),
+      horizonGlow: lerpColor(s1.horizonGlow, s2.horizonGlow, t),
+      sunY: lerp(s1.sunY, s2.sunY, t),
+      sunColor: lerpColor(s1.sunColor, s2.sunColor, t),
+      sunAlpha: lerp(s1.sunAlpha, s2.sunAlpha, t),
+      moonAlpha: lerp(s1.moonAlpha, s2.moonAlpha, t),
+      ambientTint: [
+        Math.round(lerp(s1.ambientTint[0], s2.ambientTint[0], t)),
+        Math.round(lerp(s1.ambientTint[1], s2.ambientTint[1], t)),
+        Math.round(lerp(s1.ambientTint[2], s2.ambientTint[2], t)),
+        lerp(s1.ambientTint[3], s2.ambientTint[3], t)
+      ],
+      cloudColor: lerpColor(s1.cloudColor, s2.cloudColor, t),
+      starAlpha: lerp(s1.starAlpha, s2.starAlpha, t)
+    };
+  }
+
+  function tracePolygon(c, poly) {
+    c.beginPath();
+    for (let i = 0; i < poly.length; i++) {
+      if (i === 0) c.moveTo(poly[i].x, poly[i].y);
+      else c.lineTo(poly[i].x, poly[i].y);
+    }
+    c.closePath();
+  }
+
+  // 学校本体・沈みかけの断片・海中に半透明で溜まった残骸の描画
+  function drawSchoolPiece(poly, options) {
+    const {
+      offsetX = 0,
+      offsetY = 0,
+      rot = 0,
+      scale = 1,
+      center = null,
+      underwaterDepth = 0, // 0=海上, 1=海中残骸
+      ambientTint = null,
+      drawTatami = false
+    } = options;
+
+    ctx.save();
+    if (center && (scale !== 1 || offsetX !== 0 || offsetY !== 0 || rot !== 0)) {
+      ctx.translate(center.x + offsetX, center.y + offsetY);
+      if (rot !== 0) ctx.rotate(rot);
+      if (scale !== 1) ctx.scale(scale, scale);
+      ctx.translate(-center.x, -center.y);
+    }
+
+    // 海中残骸は半透明(alpha 0.64)で建物やプールがくっきり透けて見える！
+    if (underwaterDepth > 0) {
+      ctx.globalAlpha = lerp(1.0, 0.64, underwaterDepth);
+    }
+
+    // 浮いている学校の厚みと影
+    if (underwaterDepth < 0.65) {
+      ctx.save();
+      ctx.translate(0, 12 * (1 - underwaterDepth));
+      tracePolygon(ctx, poly);
+      ctx.fillStyle = `rgba(8, 32, 58, ${0.30 * (1 - underwaterDepth)})`;
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(0, 6 * (1 - underwaterDepth));
+      tracePolygon(ctx, poly);
+      ctx.fillStyle = "#b8a382";
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.save();
+    tracePolygon(ctx, poly);
+    ctx.clip();
+
+    ctx.drawImage(schoolOffscreen, 0, 0, WORLD_W, WORLD_H);
+
+    // 海上にあるときの動くディテール (プール水紋・時計台・揺れる木・転がるサッカーボール)
+    if (underwaterDepth < 0.85) {
+      const bp = dynamicProps.bigPool;
+      ctx.strokeStyle = "rgba(255,255,255,0.48)";
+      ctx.lineWidth = 1.6;
+      for (let w = 0; w < 4; w++) {
+        const wy = bp.y + 18 + w * 28;
+        const wx = bp.x + 18 + Math.sin(worldTime * 2.5 + w) * 10;
+        ctx.beginPath();
+        ctx.moveTo(wx, wy);
+        ctx.quadraticCurveTo(wx + 18, wy - 4, wx + 36, wy);
+        ctx.stroke();
+      }
+
+      const ct = dynamicProps.clockTower;
+      ctx.strokeStyle = "#3d405b";
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(ct.x, ct.y);
+      ctx.lineTo(ct.x + Math.cos(worldTime * 0.8) * 13, ct.y + Math.sin(worldTime * 0.8) * 13);
+      ctx.stroke();
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(ct.x, ct.y);
+      ctx.lineTo(ct.x + Math.cos(worldTime * 4.2) * 17, ct.y + Math.sin(worldTime * 4.2) * 17);
+      ctx.stroke();
+
+      // 校庭でコロコロ転がるサッカーボール
+      const sb = dynamicProps.soccerBall;
+      const bx = sb.x + Math.sin(worldTime * 1.3) * 34;
+      const by = sb.y + Math.cos(worldTime * 1.7) * 18;
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(bx, by, 4.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#2f3542";
+      ctx.beginPath();
+      ctx.arc(bx + Math.sin(worldTime * 4) * 1.5, by, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      for (const tr of dynamicProps.trees) {
+        const swayX = Math.sin(worldTime * 2.2 + tr.phase) * 2.2;
+        const swayY = Math.cos(worldTime * 1.9 + tr.phase) * 1.5;
+        ctx.fillStyle = tr.isSakura ? "rgba(255,230,238,0.65)" : "rgba(155,235,140,0.55)";
+        ctx.beginPath();
+        ctx.arc(tr.x - 2 + swayX, tr.y - 2 + swayY, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    if (drawTatami) {
+      const c = polygonCentroid(poly);
+      ctx.save();
+      ctx.translate(c.x, c.y);
+      ctx.fillStyle = "#b7c977";
+      ctx.fillRect(-140, -140, 280, 280);
+      ctx.strokeStyle = "rgba(135, 158, 72, 0.55)";
+      ctx.lineWidth = 1.5;
+      for (let ty = -110; ty <= 110; ty += 4) {
+        ctx.beginPath();
+        ctx.moveTo(-120, ty);
+        ctx.lineTo(120, ty);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    if (ambientTint && ambientTint[3] > 0.005 && underwaterDepth < 0.4) {
+      ctx.fillStyle = `rgba(${ambientTint[0]}, ${ambientTint[1]}, ${ambientTint[2]}, ${ambientTint[3]})`;
+      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+    }
+
+    // 海中に沈んだ残骸には軽いアクア色の水中ベールとゆらめく水中光(コースティクス)を重ね、夜でも形や色がはっきり見えるようにする
+    if (underwaterDepth > 0) {
+      ctx.fillStyle = `rgba(24, 150, 195, ${0.22 * underwaterDepth})`;
+      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+
+      if (center && underwaterDepth > 0.6) {
+        ctx.strokeStyle = "rgba(190, 248, 255, 0.30)";
+        ctx.lineWidth = 2;
+        for (let k = -2; k <= 2; k++) {
+          const wy = center.y + k * 24 + Math.sin(worldTime * 2.0 + k) * 4;
+          ctx.beginPath();
+          ctx.moveTo(center.x - 70, wy);
+          ctx.quadraticCurveTo(center.x, wy - 7, center.x + 70, wy);
+          ctx.stroke();
+        }
+      }
+    }
+
+    ctx.restore();
+
+    // 輪郭線: 海中残骸は明るい水色の水中リム線でくっきり浮かび上がらせる
+    tracePolygon(ctx, poly);
+    if (drawTatami) {
+      ctx.strokeStyle = "#c0392b";
+      ctx.lineWidth = 5.5;
+      ctx.stroke();
+      ctx.strokeStyle = "#f1c40f";
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    } else if (underwaterDepth > 0.5) {
+      ctx.strokeStyle = "rgba(165, 242, 255, 0.72)";
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = "#fff9ec";
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  // 海面にぷかぷか浮いて溜まる学校の小物残骸描画
+  function drawFloatingRemnant(fr) {
+    const bob = Math.sin(fr.phase) * 2.4;
+    ctx.save();
+    ctx.translate(fr.x, fr.y + bob);
+    ctx.scale(fr.pop, fr.pop);
+
+    // 水面の白い波紋リング
+    const rip = 10 + Math.sin(fr.phase * 1.3) * 2.2;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.42)";
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.ellipse(0, 2, rip, rip * 0.58, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.rotate(fr.angle + Math.sin(fr.phase * 0.7) * 0.12);
+
+    if (fr.kind === "desk") {
+      ctx.fillStyle = "#d29958";
+      ctx.strokeStyle = "#7c4dff00";
+      drawRoundRect(ctx, -8, -5, 16, 10, 2);
+      ctx.fill();
+      ctx.strokeStyle = "#8d5524";
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(-4, -3, 6, 5);
+    } else if (fr.kind === "kickboard") {
+      ctx.fillStyle = fr.color;
+      drawRoundRect(ctx, -5.5, -7.5, 11, 15, 3.5);
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    } else if (fr.kind === "parasol") {
+      for (let w = 0; w < 6; w++) {
+        ctx.fillStyle = w % 2 === 0 ? fr.color : "#ffffff";
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.arc(0, 0, 9.5, (w * Math.PI) / 3, ((w + 1) * Math.PI) / 3);
+        ctx.closePath();
+        ctx.fill();
+      }
+    } else if (fr.kind === "ring") {
+      ctx.lineWidth = 3.8;
+      ctx.strokeStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(0, 0, 6.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = "#ff4757";
+      for (let a = 0; a < 4; a++) {
+        ctx.beginPath();
+        ctx.arc(0, 0, 6.5, a * Math.PI * 0.5, a * Math.PI * 0.5 + 0.45);
+        ctx.stroke();
+      }
+    } else if (fr.kind === "ball") {
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(0, 0, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#2f3542";
+      ctx.beginPath();
+      ctx.arc(1.5, -1, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (fr.kind === "cone") {
+      ctx.fillStyle = "#ff6348";
+      ctx.beginPath();
+      ctx.arc(0, 0, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // 桜や花・ノート
+      ctx.fillStyle = "#ff9ebb";
+      for (let p = 0; p < 5; p++) {
+        const ang = (p * Math.PI * 2) / 5;
+        ctx.beginPath();
+        ctx.arc(Math.cos(ang) * 4, Math.sin(ang) * 4, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = "#ffd32a";
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function drawFish(f) {
+    ctx.save();
+    ctx.translate(f.x, f.y);
+    ctx.rotate(f.angle);
+    const wag = Math.sin(f.tailPhase) * 0.35;
+
+    ctx.fillStyle = f.color;
+    ctx.globalAlpha = 0.84;
+    ctx.beginPath();
+    ctx.moveTo(-f.size * 0.7, 0);
+    ctx.lineTo(-f.size * 1.45, -f.size * 0.55 + wag * f.size);
+    ctx.lineTo(-f.size * 1.45, f.size * 0.55 + wag * f.size);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.ellipse(0, 0, f.size, f.size * 0.55, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(f.size * 0.45, -f.size * 0.16, f.size * 0.18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#1e272e";
+    ctx.beginPath();
+    ctx.arc(f.size * 0.5, -f.size * 0.16, f.size * 0.09, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawTurtle(tu) {
+    ctx.save();
+    ctx.translate(tu.x, tu.y);
+    ctx.rotate(tu.angle);
+    ctx.globalAlpha = 0.80;
+    const paddle = Math.sin(tu.phase) * 4;
+
+    ctx.fillStyle = "#55a665";
+    ctx.beginPath();
+    ctx.ellipse(4, -13 + paddle * 0.4, 5, 9, 0.5, 0, Math.PI * 2);
+    ctx.ellipse(4, 13 - paddle * 0.4, 5, 9, -0.5, 0, Math.PI * 2);
+    ctx.ellipse(-10, -10, 4, 6, -0.5, 0, Math.PI * 2);
+    ctx.ellipse(-10, 10, 4, 6, 0.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(16, 0, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#2d7a47";
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 13, 10.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#74c686";
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawBoat(b) {
+    ctx.save();
+    const bob = Math.sin(b.phase) * 2.5;
+    ctx.translate(b.x, b.y + bob);
+    const dir = b.vx >= 0 ? 1 : -1;
+
+    ctx.strokeStyle = "rgba(255,255,255,0.45)";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-dir * 16, 4);
+    ctx.lineTo(-dir * 34, 9);
+    ctx.moveTo(-dir * 16, 4);
+    ctx.lineTo(-dir * 32, -2);
+    ctx.stroke();
+
+    ctx.fillStyle = b.color;
+    ctx.beginPath();
+    ctx.moveTo(-18, 0);
+    ctx.lineTo(18, 0);
+    ctx.lineTo(12, 10);
+    ctx.lineTo(-12, 10);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = b.sail;
+    ctx.beginPath();
+    ctx.moveTo(0, -2);
+    ctx.lineTo(0, -24);
+    ctx.lineTo(dir * 14, -5);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 校長先生描画 (初版の1.5倍サイズ + 足元の明るい輪 + 小さな旗)
+  // =========================================================
+  function drawPrincipal(starAlpha) {
+    ctx.save();
+    const hopOffset = principal.hopTimer > 0
+      ? Math.sin((principal.hopTimer / 0.38) * Math.PI) * 20
+      : 0;
+    const cheerOffset = gamePhase === "celebration"
+      ? Math.abs(Math.sin(principal.cheerPhase)) * 15
+      : 0;
+    const jumpY = hopOffset + cheerOffset;
+
+    ctx.translate(principal.x, principal.y);
+
+    // 夕方〜夜でもはっきり照らすスポットライト光輪
+    if (starAlpha > 0.05) {
+      const glow = ctx.createRadialGradient(0, 0, 6, 0, 0, 62);
+      glow.addColorStop(0, `rgba(255, 242, 140, ${0.55 * starAlpha})`);
+      glow.addColorStop(1, "rgba(255, 220, 100, 0)");
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 62, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 足元の明るい色の輪 (どんな床色でも遠くからパッと見つけられる二重の明るい輪)
+    const pulse = 1 + Math.sin(worldTime * 5.8) * 0.10;
+    const ringR = 25 * pulse;
+
+    ctx.fillStyle = "rgba(255, 246, 120, 0.28)";
+    ctx.beginPath();
+    ctx.arc(0, 4, ringR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 外側の鮮やかなコーラルレッド縁取り
+    ctx.strokeStyle = "#ff3838";
+    ctx.lineWidth = 6.5;
+    ctx.beginPath();
+    ctx.arc(0, 4, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 内側の明るいネオンイエロー輪
+    ctx.strokeStyle = "#fff200";
+    ctx.lineWidth = 3.8;
+    ctx.beginPath();
+    ctx.arc(0, 4, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 足元の影
+    ctx.fillStyle = "rgba(0,0,0,0.28)";
+    ctx.beginPath();
+    ctx.ellipse(0, 9, 13.5, 7.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(0, -jumpY);
+
+    // 校長先生が掲げて走る「小さな旗」 (遠くからでもひと目で分かる目印)
+    const flagDir = principal.vx >= 0 ? -1 : 1;
+    const poleTopX = 13;
+    const poleTopY = -44;
+    ctx.strokeStyle = "#fff9e6";
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(11, -3);
+    ctx.lineTo(poleTopX, poleTopY);
+    ctx.stroke();
+
+    // 旗の布 (風ではためく明るい赤×黄色の星マーク旗)
+    const wave1 = Math.sin(worldTime * 12 + principal.stepPhase) * 3.5;
+    const wave2 = Math.cos(worldTime * 12 + principal.stepPhase) * 4.5;
+    ctx.fillStyle = "#ff2e55";
+    ctx.strokeStyle = "#fff200";
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.moveTo(poleTopX, poleTopY + 2);
+    ctx.quadraticCurveTo(
+      poleTopX + flagDir * 13,
+      poleTopY + 3 + wave1,
+      poleTopX + flagDir * 25,
+      poleTopY + 9 + wave2
+    );
+    ctx.quadraticCurveTo(
+      poleTopX + flagDir * 13,
+      poleTopY + 15 + wave1,
+      poleTopX,
+      poleTopY + 17
+    );
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // 旗の中の黄色い丸印とポール先端の金の玉
+    ctx.fillStyle = "#fff200";
+    ctx.beginPath();
+    ctx.arc(poleTopX + flagDir * 10, poleTopY + 9.5 + wave1 * 0.5, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#ffd32a";
+    ctx.strokeStyle = "#b58900";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(poleTopX, poleTopY, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // ===== 1.5倍サイズの校長先生本体 =====
+    ctx.save();
+    ctx.scale(1.5, 1.5);
+
+    const footSwing = gamePhase === "celebration" ? 0 : Math.sin(principal.stepPhase) * 5.5;
+    ctx.fillStyle = "#222f3e";
+    ctx.beginPath();
+    ctx.arc(-4 + footSwing * 0.4, 5 + footSwing * 0.3, 3.3, 0, Math.PI * 2);
+    ctx.arc(4 - footSwing * 0.4, 5 - footSwing * 0.3, 3.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 紺色のスーツと赤いネクタイ
+    ctx.fillStyle = "#273c75";
+    ctx.beginPath();
+    ctx.ellipse(0, -1, 9.6, 8.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.0;
+    ctx.stroke();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.moveTo(-3.2, -6);
+    ctx.lineTo(3.2, -6);
+    ctx.lineTo(0, 2.2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#e84118";
+    ctx.fillRect(-1.3, -5, 2.6, 6.2);
+
+    // 腕
+    ctx.strokeStyle = "#273c75";
+    ctx.lineWidth = 3.6;
+    ctx.lineCap = "round";
+    if (gamePhase === "celebration") {
+      ctx.beginPath();
+      ctx.moveTo(-7, -3);
+      ctx.lineTo(-13, -13);
+      ctx.moveTo(7, -3);
+      ctx.lineTo(13, -13);
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(-8, -2);
+      ctx.lineTo(-11, 2 - footSwing * 0.5);
+      ctx.moveTo(8, -2);
+      ctx.lineTo(10, -4);
+      ctx.stroke();
+    }
+
+    // まるい頭
+    ctx.fillStyle = "#ffd6a5";
+    ctx.strokeStyle = "#c98b5b";
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.arc(0, -10, 8.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 白い横髪
+    ctx.fillStyle = "#f5f6fa";
+    ctx.beginPath();
+    ctx.arc(-8.2, -10, 3.3, 0, Math.PI * 2);
+    ctx.arc(8.2, -10, 3.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 頭のツヤ
+    ctx.fillStyle = "rgba(255,255,255,0.78)";
+    ctx.beginPath();
+    ctx.ellipse(-2.5, -14.5, 3, 1.6, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 丸メガネ
+    ctx.strokeStyle = "#2f3640";
+    ctx.lineWidth = 1.4;
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(-3.2, -10, 2.6, 0, Math.PI * 2);
+    ctx.arc(3.2, -10, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#1e272e";
+    ctx.beginPath();
+    ctx.arc(-3.0, -10, 1.1, 0, Math.PI * 2);
+    ctx.arc(3.4, -10, 1.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 白い口ヒゲ
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.ellipse(-2.6, -6.2, 3.7, 2.1, -0.25, 0, Math.PI * 2);
+    ctx.ellipse(2.6, -6.2, 3.7, 2.1, 0.25, 0, Math.PI * 2);
+    ctx.fill();
+
+    // びっくり汗マーク
+    if (principal.surprisedTimer > 0) {
+      ctx.fillStyle = "#48dbfb";
+      ctx.beginPath();
+      ctx.moveTo(12, -20);
+      ctx.quadraticCurveTo(16, -15, 13, -13);
+      ctx.quadraticCurveTo(10, -15, 12, -20);
+      ctx.fill();
+    }
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  // 巨大ハサミと切断ガイド線の描画
+  function drawGiantScissors(x1, y1, x2, y2, isValid, isGhost = false) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const dist = Math.hypot(dx, dy);
+    const angle = dist > 2 ? Math.atan2(dy, dx) : -0.4;
+
+    ctx.save();
+    if (isGhost) ctx.globalAlpha = 0.65;
+
+    if (dist > 8) {
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.setLineDash([12, 10]);
+      ctx.lineDashOffset = -worldTime * 45;
+      ctx.strokeStyle = isValid ? "#fff200" : "rgba(255,255,255,0.78)";
+      ctx.lineWidth = isValid ? 5.2 : 3.6;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+
+      if (isValid && drag.validSplit) {
+        const [ip1, ip2] = drag.validSplit.intersections;
+        ctx.setLineDash([]);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.94)";
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(ip1.x, ip1.y);
+        ctx.lineTo(ip2.x, ip2.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    ctx.fillStyle = isValid ? "#fff200" : "#ffffff";
+    ctx.beginPath();
+    ctx.arc(x1, y1, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(x2, y2);
+    ctx.rotate(angle);
+
+    const snipAngle = 0.14 + Math.abs(Math.sin(dist * 0.045 + worldTime * 5)) * 0.34;
+
+    ctx.save();
+    ctx.translate(4, 7);
+    drawScissorsShape(ctx, snipAngle, "rgba(0,0,0,0.22)", "rgba(0,0,0,0.22)", "rgba(0,0,0,0.22)");
+    ctx.restore();
+
+    drawScissorsShape(ctx, snipAngle, isValid ? "#ff3838" : "#ff6b81", "#dfe6e9", "#2f3640");
+
+    ctx.restore();
+  }
+
+  function drawScissorsShape(c, openAngle, handleColor, bladeColor, strokeColor = "#4b5563") {
+    // 上の刃 + 下の持ち手
+    c.save();
+    c.rotate(-openAngle);
+    c.fillStyle = bladeColor;
+    c.strokeStyle = strokeColor;
+    c.lineWidth = 2.4;
+    c.beginPath();
+    c.moveTo(-8, -3.5);
+    c.lineTo(54, -2);
+    c.lineTo(42, 7.5);
+    c.lineTo(-8, 5);
+    c.closePath();
+    c.fill();
+    c.stroke();
+
+    c.strokeStyle = handleColor;
+    c.lineWidth = 9.5;
+    c.beginPath();
+    c.ellipse(-27, 13.5, 16, 10.5, -0.2, 0, Math.PI * 2);
+    c.stroke();
+    c.restore();
+
+    // 下の刃 + 上の持ち手
+    c.save();
+    c.rotate(openAngle);
+    c.fillStyle = "#f8fafc";
+    c.strokeStyle = strokeColor;
+    c.lineWidth = 2.4;
+    c.beginPath();
+    c.moveTo(-8, 3.5);
+    c.lineTo(54, 2);
+    c.lineTo(42, -7.5);
+    c.lineTo(-8, -5);
+    c.closePath();
+    c.fill();
+    c.stroke();
+
+    c.strokeStyle = handleColor;
+    c.lineWidth = 9.5;
+    c.beginPath();
+    c.ellipse(-27, -13.5, 16, 10.5, 0.2, 0, Math.PI * 2);
+    c.stroke();
+    c.restore();
+
+    // 中央の金色ネジ
+    c.fillStyle = "#ffd32a";
+    c.strokeStyle = "#9c7800";
+    c.lineWidth = 2;
+    c.beginPath();
+    c.arc(0, 0, 6, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+  }
+
+  // =========================================================
+  // 画面上部の細く明るい記録帯 (成功するたびに大きなハサミが1つずつ増えて並ぶ)
+  // =========================================================
+  function drawScissorsRecordStrip() {
+    const { x, y, w, h } = STRIP_RECT;
+
+    ctx.save();
+
+    // 帯のドロップシャドウ
+    ctx.save();
+    ctx.translate(0, 3);
+    drawRoundRect(ctx, x, y, w, h, 23);
+    ctx.fillStyle = "rgba(10, 28, 56, 0.22)";
+    ctx.fill();
+    ctx.restore();
+
+    // 細く明るいクリームホワイトの帯本体
+    drawRoundRect(ctx, x, y, w, h, 23);
+    const bgGrad = ctx.createLinearGradient(0, y, 0, y + h);
+    bgGrad.addColorStop(0, "rgba(255, 254, 247, 0.96)");
+    bgGrad.addColorStop(1, "rgba(255, 245, 220, 0.95)");
+    ctx.fillStyle = bgGrad;
+    ctx.fill();
+
+    ctx.strokeStyle = "#ff9f1a";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // まだ埋まっていないスロット位置にも薄いハサミシルエットを並べて「ここにハサミが溜まる帯」と一目で分かるようにする
+    const totalCount = totalCutHistory.length;
+    const guideSlots = Math.max(12, Math.min(21, totalCount + 3));
+    if (totalCount < 21) {
+      for (let i = totalCount; i < guideSlots; i++) {
+        const pos = getScissorsSlotPos(i, Math.max(totalCount, 12));
+        ctx.save();
+        ctx.translate(pos.x, pos.y);
+        ctx.scale(0.38, 0.38);
+        ctx.rotate(-0.42);
+        ctx.globalAlpha = 0.16;
+        drawScissorsShape(ctx, 0.26, "#b89f78", "#d8cbb8", "#a8906c");
+        ctx.restore();
+      }
+    }
+
+    // 成功して溜まった大きなハサミの絵を1つずつずらりと並べる
+    for (let i = 0; i < totalCount; i++) {
+      const item = totalCutHistory[i];
+      if (!item.ready) continue;
+
+      const pos = getScissorsSlotPos(i, totalCount);
+      const popBoost = 1 + Math.sin(item.pop * Math.PI) * 0.45;
+      const baseScale = totalCount <= 21 ? 0.48 : Math.max(0.32, 0.48 * (21 / totalCount));
+
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+
+      // 獲得時のキラキラ背景リング
+      if (item.pop > 0.05) {
+        ctx.fillStyle = `rgba(255, 215, 40, ${item.pop * 0.5})`;
+        ctx.beginPath();
+        ctx.arc(0, 0, 22 * popBoost, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 5個ごとの記念ゴールドバッジ座布団
+      if (item.isStar) {
+        ctx.fillStyle = "#fff0a8";
+        ctx.strokeStyle = "#ffa801";
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(0, 0, 18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      ctx.scale(baseScale * popBoost, baseScale * popBoost);
+      ctx.rotate(-0.42);
+      drawScissorsShape(ctx, 0.28, item.color, "#ffffff", "#2f3542");
+      ctx.restore();
+    }
+
+    // 切断地点から記録帯へ飛んで向かっている最中のハサミ
+    for (const fs of flyingScissors) {
+      const ease = 1 - Math.pow(1 - Math.min(1, fs.t), 3);
+      const fx = lerp(fs.startX, fs.targetX, ease);
+      const fy = lerp(fs.startY, fs.targetY, ease) - Math.sin(ease * Math.PI) * 65;
+      const sc = lerp(0.75, 0.50, ease);
+
+      ctx.save();
+      ctx.translate(fx, fy);
+      ctx.fillStyle = "rgba(255, 240, 100, 0.55)";
+      ctx.beginPath();
+      ctx.arc(0, 0, 24, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.scale(sc, sc);
+      ctx.rotate(-0.42 + (1 - ease) * 1.4);
+      drawScissorsShape(ctx, 0.30, fs.color, "#ffffff", "#2f3542");
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  // 空の太陽・夕日・三日月を描画して時間帯の進行を画面全体ではっきり見せる
+  function drawSkyCelestials(pal) {
+    // 太陽 / 夕日
+    if (pal.sunAlpha > 0.02) {
+      const sunX = WORLD_W * 0.84;
+      const sunY = pal.sunY;
+      ctx.save();
+      ctx.clip();
+      const sGlow = ctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, 95);
+      sGlow.addColorStop(0, `rgba(${pal.sunColor[0]}, ${pal.sunColor[1]}, ${pal.sunColor[2]}, ${0.55 * pal.sunAlpha})`);
+      sGlow.addColorStop(1, `rgba(${pal.sunColor[0]}, ${pal.sunColor[1]}, ${pal.sunColor[2]}, 0)`);
+      ctx.fillStyle = sGlow;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 95, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = `rgba(${pal.sunColor[0]}, ${pal.sunColor[1]}, ${pal.sunColor[2]}, ${pal.sunAlpha})`;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 三日月
+    if (pal.moonAlpha > 0.02) {
+      const moonX = WORLD_W * 0.16;
+      const moonY = 88;
+      ctx.save();
+      ctx.globalAlpha = pal.moonAlpha;
+      const mGlow = ctx.createRadialGradient(moonX, moonY, 4, moonX, moonY, 58);
+      mGlow.addColorStop(0, "rgba(255, 250, 195, 0.45)");
+      mGlow.addColorStop(1, "rgba(255, 250, 195, 0)");
+      ctx.fillStyle = mGlow;
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, 58, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#fff7bc";
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, 20, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 三日月シルエット抜き
+      ctx.fillStyle = `rgb(${pal.skyTop[0]}, ${pal.skyTop[1]}, ${pal.skyTop[2]})`;
+      ctx.beginPath();
+      ctx.arc(moonX + 8, moonY - 4, 17, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function render() {
+    const w = canvas.width / dpr;
+    const h = canvas.height / dpr;
+    const pal = getInterpolatedStagePalette();
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    // 画面端から端まで空と海をシームレスに描画 (レターボックスなしのフルスクリーン空&海)
+    const screenHorizonY = Math.max(0, Math.min(h, viewOffsetY + HORIZON_Y * viewScale));
+
+    // 1. 空グラデーション
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, Math.max(1, screenHorizonY));
+    skyGrad.addColorStop(0, `rgb(${pal.skyTop[0]}, ${pal.skyTop[1]}, ${pal.skyTop[2]})`);
+    skyGrad.addColorStop(1, `rgb(${pal.skyHorizon[0]}, ${pal.skyHorizon[1]}, ${pal.skyHorizon[2]})`);
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, w, screenHorizonY + 2);
+
+    // 2. 海グラデーション
+    const seaGrad = ctx.createLinearGradient(0, screenHorizonY, 0, h);
+    seaGrad.addColorStop(0, `rgb(${pal.seaTop[0]}, ${pal.seaTop[1]}, ${pal.seaTop[2]})`);
+    seaGrad.addColorStop(1, `rgb(${pal.seaBottom[0]}, ${pal.seaBottom[1]}, ${pal.seaBottom[2]})`);
+    ctx.fillStyle = seaGrad;
+    ctx.fillRect(0, screenHorizonY, w, h - screenHorizonY);
+
+    // 水平線のきらめきライン
+    const hGlow = ctx.createLinearGradient(0, screenHorizonY - 18, 0, screenHorizonY + 28);
+    hGlow.addColorStop(0, `rgba(${pal.horizonGlow[0]}, ${pal.horizonGlow[1]}, ${pal.horizonGlow[2]}, 0)`);
+    hGlow.addColorStop(0.45, `rgba(${pal.horizonGlow[0]}, ${pal.horizonGlow[1]}, ${pal.horizonGlow[2]}, 0.42)`);
+    hGlow.addColorStop(1, `rgba(${pal.horizonGlow[0]}, ${pal.horizonGlow[1]}, ${pal.horizonGlow[2]}, 0)`);
+    ctx.fillStyle = hGlow;
+    ctx.fillRect(0, screenHorizonY - 18, w, 46);
+
+    // ワールド座標へ変換
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    // 空領域クリッピングで太陽・夕日・月と空の星を描画
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(-300, -200, WORLD_W + 600, HORIZON_Y + 200);
+    if (pal.starAlpha > 0.02) {
+      for (const st of skyStars) {
+        const twinkle = 0.45 + 0.55 * Math.sin(worldTime * 3.4 + st.phase);
+        ctx.fillStyle = `rgba(255, 253, 225, ${pal.starAlpha * twinkle})`;
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    drawSkyCelestials(pal);
+    ctx.restore();
+
+    // 切断して時間帯が1段進んだ瞬間の水平線光の広がり演出
+    for (const sr of stageRipples) {
+      const expand = (1 - sr.life) * 320;
+      ctx.strokeStyle = `rgba(${pal.horizonGlow[0]}, ${pal.horizonGlow[1]}, ${pal.horizonGlow[2]}, ${sr.life * 0.55})`;
+      ctx.lineWidth = 5 * sr.life;
+      ctx.beginPath();
+      ctx.moveTo(-100, HORIZON_Y + expand * 0.45);
+      ctx.lineTo(WORLD_W + 100, HORIZON_Y + expand * 0.45);
+      ctx.stroke();
+    }
+
+    // 海面に映る夜の星きらめき
+    if (pal.starAlpha > 0.02) {
+      for (const st of seaStars) {
+        const twinkle = 0.4 + 0.6 * Math.sin(worldTime * 2.8 + st.phase);
+        ctx.fillStyle = `rgba(255, 252, 220, ${pal.starAlpha * twinkle * 0.68})`;
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 空を流れる雲 (学校の外側の上空だけを流れる7個)
+    for (const cl of clouds) {
+      if (cl.isWisp || cl.y > HORIZON_Y + 30) continue;
+      ctx.save();
+      ctx.translate(cl.x, cl.y);
+      ctx.scale(cl.scale, cl.scale);
+      ctx.fillStyle = `rgba(${pal.cloudColor[0]}, ${pal.cloudColor[1]}, ${pal.cloudColor[2]}, ${cl.alpha})`;
+      for (const pf of cl.puffs) {
+        ctx.beginPath();
+        ctx.arc(pf.ox, pf.oy, pf.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // ---------------------------------------------------
+    // 蓄積1(海中): 沈んで海中に半透明で残り続ける校舎・プールのかけら
+    // ---------------------------------------------------
+    for (const sp of sunkenPieces) {
+      const swayX = Math.sin(worldTime * 1.1 + sp.wobbleSeed) * 2.8;
+      const swayY = Math.cos(worldTime * 0.9 + sp.wobbleSeed) * 2.2;
+      drawSchoolPiece(sp.poly, {
+        offsetX: sp.offsetX + swayX,
+        offsetY: sp.offsetY + swayY,
+        rot: sp.rot,
+        scale: sp.scale,
+        center: sp.center,
+        underwaterDepth: 1.0
+      });
+    }
+
+    // 海を泳ぐウミガメと魚たち
+    for (const tu of turtles) drawTurtle(tu);
+    for (const f of fishes) drawFish(f);
+
+    // 海面のさざ波
+    ctx.lineWidth = 2;
+    ctx.lineCap = "round";
+    for (const wv of waves) {
+      const shift = Math.sin(worldTime * 1.8 + wv.phase) * 10;
+      const alpha = 0.14 + 0.16 * (0.5 + 0.5 * Math.sin(worldTime * 2.2 + wv.phase));
+      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
+      ctx.beginPath();
+      ctx.moveTo(wv.x + shift, wv.y);
+      ctx.quadraticCurveTo(wv.x + shift + wv.w * 0.5, wv.y - 4, wv.x + shift + wv.w, wv.y);
+      ctx.stroke();
+    }
+
+    // ---------------------------------------------------
+    // 蓄積1(海面): 海面にぷかぷか浮いて増えていく机・ビート板・パラソル等の残骸
+    // ---------------------------------------------------
+    for (const fr of floatingRemnants) {
+      drawFloatingRemnant(fr);
+    }
+
+    // 小舟・ヨット
+    for (const b of boats) drawBoat(b);
+
+    // 現在ゴボゴボと沈んでいる途中のかけら
+    for (const sk of activeSinking) {
+      const ease = 1 - Math.pow(1 - sk.progress, 2);
+      drawSchoolPiece(sk.poly, {
+        offsetX: sk.driftX * ease,
+        offsetY: sk.driftY * ease,
+        rot: sk.rot * ease,
+        scale: lerp(1.0, 0.90, ease),
+        center: sk.center,
+        underwaterDepth: sk.progress,
+        ambientTint: pal.ambientTint
+      });
+    }
+
+    // 水泡パーティクル
+    for (const bb of bubbles) {
+      ctx.strokeStyle = `rgba(255, 255, 255, ${Math.max(0, bb.life * 0.88)})`;
+      ctx.fillStyle = `rgba(215, 248, 255, ${Math.max(0, bb.life * 0.38)})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(bb.x, bb.y, bb.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // ---------------------------------------------------
+    // 現在残っている「校長先生がいる学校」
+    // ---------------------------------------------------
+    const curCenter = polygonCentroid(currentPoly);
+    const riseScale = gamePhase === "respawning"
+      ? 0.72 + 0.28 * Math.sin((schoolRiseProgress * Math.PI) * 0.5)
+      : 1.0;
+    const riseDepth = gamePhase === "respawning" ? (1 - schoolRiseProgress) * 0.7 : 0;
+
+    drawSchoolPiece(currentPoly, {
+      scale: riseScale,
+      center: curCenter,
+      underwaterDepth: riseDepth,
+      ambientTint: pal.ambientTint,
+      drawTatami: gamePhase === "celebration"
+    });
+
+    // 切断瞬間のフラッシュライン
+    for (const fl of cutFlashes) {
+      ctx.strokeStyle = `rgba(255, 255, 230, ${fl.life})`;
+      ctx.lineWidth = 7 * fl.life;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(fl.p1.x, fl.p1.y);
+      ctx.lineTo(fl.p2.x, fl.p2.y);
+      ctx.stroke();
+    }
+
+    // 1.5倍サイズ + 足元の明るい輪 + 小さな旗付きの校長先生
+    if (gamePhase !== "respawning" || schoolRiseProgress > 0.35) {
+      drawPrincipal(pal.starAlpha);
+    }
+
+    // 学校より下側の外海を流れる雲(2個) と 学校上をたまに薄く小さく通る雲(1個)
+    for (const cl of clouds) {
+      if (!cl.isWisp && cl.y <= HORIZON_Y + 30) continue;
+      ctx.save();
+      ctx.translate(cl.x, cl.y);
+      ctx.scale(cl.scale, cl.scale);
+      ctx.fillStyle = `rgba(${pal.cloudColor[0]}, ${pal.cloudColor[1]}, ${pal.cloudColor[2]}, ${cl.alpha})`;
+      for (const pf of cl.puffs) {
+        ctx.beginPath();
+        ctx.arc(pf.ox, pf.oy, pf.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 初回のみ無操作時に出るハサミ操作ガイド
+    if (!hasEverCut && !drag.active && idleHintTimer > 1.6 && gamePhase === "playing") {
+      const cycle = (idleHintTimer - 1.6) % 2.8;
+      if (cycle < 2.1) {
+        const t = Math.min(1, cycle / 1.7);
+        const gx1 = SCHOOL_X + 470;
+        const gy1 = SCHOOL_Y - 26;
+        const gx2 = lerp(gx1, SCHOOL_X + 430, t);
+        const gy2 = lerp(gy1, SCHOOL_Y + SCHOOL_H + 28, t);
+        drawGiantScissors(gx1, gy1, gx2, gy2, t > 0.75, true);
+      }
+    }
+
+    // ドラッグ操作中の巨大ハサミ
+    if (drag.active && gamePhase === "playing") {
+      drawGiantScissors(
+        drag.startX,
+        drag.startY,
+        drag.currX,
+        drag.currY,
+        Boolean(drag.validSplit),
+        false
+      );
+    }
+
+    // クリア花火
+    for (const fw of fireworks) {
+      if (fw.flash > 0) {
+        ctx.fillStyle = `rgba(255, 255, 230, ${fw.flash * 0.35})`;
+        ctx.beginPath();
+        ctx.arc(fw.x, fw.y, 48 * fw.flash, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      for (const p of fw.particles) {
+        if (p.alpha <= 0) continue;
+        ctx.fillStyle = `hsla(${p.hue}, 95%, 65%, ${Math.max(0, p.alpha)})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 蓄積2: 画面上部の細く明るいハサミ記録帯
+    drawScissorsRecordStrip();
+
+    ctx.restore();
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
