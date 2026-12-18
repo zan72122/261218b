@@ -1,0 +1,3040 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>進むほど何もなくなる勇者</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #233026;
+    touch-action: none;
+    font-family: "Hiragino Maru Gothic ProN", "Rounded Mplus 1c", "Yu Gothic", -apple-system, sans-serif;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  // Virtual viewport tuned for iPad Pro 2020 Landscape
+  const BASE_W = 1024;
+  const BASE_H = 768;
+  let VW = BASE_W;
+  let VH = BASE_H;
+  let viewScale = 1;
+  let dpr = 1;
+
+  function resize() {
+    const cssW = window.innerWidth || BASE_W;
+    const cssH = window.innerHeight || BASE_H;
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (cssW / cssH >= BASE_W / BASE_H) {
+      viewScale = cssH / BASE_H;
+    } else {
+      viewScale = cssW / BASE_W;
+    }
+    VW = cssW / viewScale;
+    VH = cssH / viewScale;
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 120));
+  resize();
+
+  // Cross-version rounded rectangle path helper (compatible with all iPadOS versions)
+  function rrPath(x, y, w, h, r) {
+    let tl = 0, tr = 0, br = 0, bl = 0;
+    if (Array.isArray(r)) {
+      [tl, tr, br, bl] = r;
+    } else {
+      tl = tr = br = bl = r;
+    }
+    const maxR = Math.min(Math.abs(w) / 2, Math.abs(h) / 2);
+    tl = Math.min(tl, maxR);
+    tr = Math.min(tr, maxR);
+    br = Math.min(br, maxR);
+    bl = Math.min(bl, maxR);
+    ctx.beginPath();
+    ctx.moveTo(x + tl, y);
+    ctx.lineTo(x + w - tr, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + tr);
+    ctx.lineTo(x + w, y + h - br);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - br, y + h);
+    ctx.lineTo(x + bl, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - bl);
+    ctx.lineTo(x, y + tl);
+    ctx.quadraticCurveTo(x, y, x + tl, y);
+    ctx.closePath();
+  }
+
+  // =========================================================================
+  // PROCEDURAL WEB AUDIO ENGINE (Music Box + Drum + Forest Breeze + SFX)
+  // =========================================================================
+  const AudioSys = {
+    ctx: null,
+    master: null,
+    windGain: null,
+    stepTimer: 0,
+    seqIndex: 0,
+
+    unlock() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        this.ctx = new AC();
+        this.master = this.ctx.createGain();
+        this.master.gain.value = 0.55;
+        this.master.connect(this.ctx.destination);
+        this.startWind();
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume();
+      }
+    },
+
+    startWind() {
+      if (!this.ctx) return;
+      const len = this.ctx.sampleRate * 3;
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < len; i++) {
+        const white = Math.random() * 2 - 1;
+        last = (last + 0.02 * white) / 1.02;
+        data[i] = last * 1.7;
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 340;
+      filter.Q.value = 0.9;
+      this.windGain = this.ctx.createGain();
+      this.windGain.gain.value = 0.03;
+      src.connect(filter);
+      filter.connect(this.windGain);
+      this.windGain.connect(this.master);
+      src.start();
+    },
+
+    playTone(freq, dur = 0.32, type = 'triangle', vol = 0.16, slideTo = null) {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (slideTo) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), now + dur);
+      }
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(vol, now + 0.016);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.connect(gain);
+      gain.connect(this.master);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    },
+
+    playFootstep(hasBoots, scale) {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      if (hasBoots) {
+        this.playTone(250, 0.11, 'sine', 0.085, 370);
+      } else {
+        const base = 155 + (1 - scale) * 210;
+        this.playTone(base, 0.06, 'triangle', 0.055 * Math.max(0.45, scale), base * 0.72);
+      }
+    },
+
+    playJump() {
+      this.playTone(270, 0.24, 'sine', 0.17, 600);
+      setTimeout(() => this.playTone(587.33, 0.16, 'triangle', 0.12, 783.99), 45);
+    },
+
+    playItemDrop(index) {
+      const pent = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+      const f = pent[index % pent.length];
+      this.playTone(f, 0.36, 'triangle', 0.21);
+      setTimeout(() => this.playTone(f * 1.25, 0.38, 'sine', 0.15), 80);
+    },
+
+    playGateOpen() {
+      [392.0, 493.88, 587.33, 783.99].forEach((n, i) => {
+        setTimeout(() => this.playTone(n, 0.45, 'triangle', 0.17), i * 80);
+      });
+    },
+
+    playCheerTwinkle() {
+      const notes = [659.25, 783.99, 987.77, 1046.5];
+      this.playTone(notes[Math.floor(Math.random() * notes.length)], 0.28, 'sine', 0.06);
+    },
+
+    playAnimalChirp(kind) {
+      if (kind === 'bird' || kind === 'owl') {
+        this.playTone(880, 0.12, 'sine', 0.12, 1180);
+        setTimeout(() => this.playTone(1046, 0.14, 'sine', 0.10, 920), 85);
+      } else {
+        this.playTone(430, 0.13, 'triangle', 0.12, 640);
+      }
+    },
+
+    playChestPop(idx) {
+      const notes = [
+        261.63, 293.66, 329.63, 392.00, 440.00, 523.25,
+        587.33, 659.25, 783.99, 880.00, 1046.50, 1174.66
+      ];
+      const f = notes[idx % notes.length];
+      this.playTone(f, 0.44, 'triangle', 0.22);
+      this.playTone(f * 1.5, 0.34, 'sine', 0.13);
+    },
+
+    updateMusic(dt, hasHarp, hasDrum, droppedCount, isFinale) {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      if (this.windGain) {
+        const target = isFinale ? 0.022 : (0.028 + (droppedCount / 12) * 0.045);
+        this.windGain.gain.value += (target - this.windGain.gain.value) * 0.06;
+      }
+
+      const tempo = isFinale ? 0.19 : (0.25 + (droppedCount / 12) * 0.10);
+      this.stepTimer += dt;
+      if (this.stepTimer < tempo) return;
+      this.stepTimer -= tempo;
+
+      const melody = [
+        523.25, 0, 659.25, 587.33, 523.25, 0, 440.00, 392.00,
+        440.00, 523.25, 659.25, 0, 587.33, 523.25, 392.00, 0
+      ];
+      const bass = [
+        261.63, 0, 196.00, 0, 220.00, 0, 196.00, 0,
+        174.61, 0, 196.00, 0, 261.63, 196.00, 261.63, 0
+      ];
+
+      const step = this.seqIndex % 16;
+      this.seqIndex++;
+
+      const playLead = isFinale || hasHarp;
+      const playRhythm = isFinale || hasDrum;
+
+      if (playLead && melody[step] > 0) {
+        this.playTone(melody[step], isFinale ? 0.35 : 0.29, 'triangle', isFinale ? 0.13 : 0.10);
+        if (isFinale && step % 2 === 0) {
+          this.playTone(melody[step] * 1.5, 0.26, 'sine', 0.065);
+        }
+      }
+      if (playRhythm) {
+        if (bass[step] > 0) {
+          this.playTone(bass[step], 0.22, 'sine', isFinale ? 0.11 : 0.08);
+        }
+        if (step % 4 === 2) {
+          this.playTone(230, 0.08, 'sine', 0.065, 120);
+        }
+      } else if (!isFinale && droppedCount < 10 && step === 0) {
+        this.playTone(783.99, 0.52, 'sine', 0.032 * (1 - droppedCount / 12));
+      }
+    }
+  };
+
+  // =========================================================================
+  // 12 DISTINCT ITEMS & 6 COLOR-DRAIN GATES (Brisk Distance for Short Play!)
+  // =========================================================================
+  const ITEM_DEFS = [
+    { id: 'sword',   hue: 205, sat: 82, lit: 60 }, // 1. 光の大剣
+    { id: 'shield',  hue: 222, sat: 84, lit: 54 }, // 2. 星の大盾
+    { id: 'boots',   hue: 8,   sat: 86, lit: 55 }, // 3. 羽のジャンプ靴
+    { id: 'harp',    hue: 45,  sat: 94, lit: 56 }, // 4. メロディのハープ
+    { id: 'drum',    hue: 18,  sat: 86, lit: 54 }, // 5. リズムの太鼓
+    { id: 'palette', hue: 332, sat: 84, lit: 60 }, // 6. 虹のパレット
+    { id: 'lantern', hue: 38,  sat: 96, lit: 58 }, // 7. 太陽のランタン
+    { id: 'crown',   hue: 48,  sat: 96, lit: 54 }, // 8. 金の王冠
+    { id: 'cape',    hue: 352, sat: 86, lit: 52 }, // 9. 赤いマント
+    { id: 'gem',     hue: 168, sat: 84, lit: 50 }, // 10. おおきさの宝石
+    { id: 'feather', hue: 136, sat: 76, lit: 54 }, // 11. はやさの羽根
+    { id: 'star',    hue: 52,  sat: 98, lit: 60 }  // 12. 最後のきらきら星
+  ];
+
+  // 6 Color Bands drained 1-by-1 at each Gate:
+  // Gate 1: Red/Pink (0), Gate 2: Orange (1), Gate 3: Yellow (2),
+  // Gate 4: Green (3), Gate 5: Blue (4), Gate 6: Purple (5)
+  const GATE_COLOR_HUES = [352, 28, 52, 122, 206, 282];
+
+  // Brisk world coordinates so passing gates & seeing stages happens quickly!
+  const START_X = 240;
+  const GATE_XS = [740, 1280, 1820, 2360, 2900, 3440]; // 6 Grand Gates (540px apart)
+  const CHEST_X = 3980;
+  const WORLD_LEN = 4380;
+
+  function getHueBand(h) {
+    const nh = ((h % 360) + 360) % 360;
+    if (nh >= 325 || nh < 18) return 0; // Red / Pink
+    if (nh >= 18 && nh < 43)  return 1; // Orange / Warm Earth
+    if (nh >= 43 && nh < 76)  return 2; // Yellow / Gold
+    if (nh >= 76 && nh < 168) return 3; // Green (Forest & Grass)
+    if (nh >= 168 && nh < 252) return 4; // Blue (Sky & Birds)
+    return 5;                           // Purple / Violet
+  }
+
+  // Per-band color subtraction: loses 1 color family at every gate and turns pale white!
+  function wColor(h, s, l, a = 1) {
+    const band = getHueBand(h);
+    const bandLife = game.colorBands[band]; // 1.0 (vivid) -> 0.0 (bleached white)
+    const paletteFactor = game.paletteBoost; // extra drain when rainbow palette is dropped
+    const effectiveSat = s * bandLife * paletteFactor;
+
+    // Lost color pulls strongly toward snowy chalk-white (90..94%)
+    const bandBleach = (1 - bandLife) * 0.72 + game.whiteness * 0.28;
+    const whitePull = Math.min(0.92, bandBleach) * (92 - l);
+    const darkPull = game.darkness * l * 0.14;
+    const lit = Math.max(8, Math.min(96, l + whitePull - darkPull));
+    return `hsla(${h}, ${effectiveSat.toFixed(1)}%, ${lit.toFixed(1)}%, ${a})`;
+  }
+
+  function pureColor(h, s, l, a = 1) {
+    return `hsla(${h}, ${s}%, ${l}%, ${a})`;
+  }
+
+  // =========================================================================
+  // GAME STATE & WORLD OBJECTS
+  // =========================================================================
+  const game = {
+    started: false,
+    time: 0,
+    lastInputTime: 0,
+    cameraX: 0,
+
+    // 6 color channels [Red, Orange, Yellow, Green, Blue, Purple]
+    colorBands: [1, 1, 1, 1, 1, 1],
+    targetColorBands: [1, 1, 1, 1, 1, 1],
+    paletteBoost: 1,
+    targetPaletteBoost: 1,
+    whiteness: 0,
+    targetWhiteness: 0,
+    darkness: 0,
+    targetDarkness: 0,
+
+    hero: {
+      x: START_X,
+      vx: 0,
+      scale: 1,
+      targetScale: 1,
+      walkCycle: 0,
+      stepAccum: 0,
+      jumpY: 0,
+      jumpVy: 0,
+      facing: 1,
+      blinkTimer: 2.0,
+      isBlinking: false,
+      idleLook: 0,
+      noteTimer: 0
+    },
+
+    heldItems: [],
+    placedItems: [],   // { id, def, gateIdx, slotIdx, pedX, pedY, starRatioX, starY, pulse, hudPop }
+    flyingItems: [],   // animations hero -> pedestal & chest -> hero
+    footprints: [],
+    totalDistance: 0,
+    lastFootprintX: START_X,
+    cheerWisps: [],
+    cheerTimer: 1.5,
+    particles: [],
+    musicNotes: [],
+    ambientMotes: [],
+
+    gates: [],
+    activeGateIdx: -1,
+    gateBubbles: [],
+
+    chest: {
+      x: CHEST_X,
+      opened: false,
+      openProgress: 0,
+      finaleTimer: 0,
+      poppedCount: 0,
+      returnedItems: [],
+      finaleDone: false,
+      colorWaveRadius: 0
+    },
+
+    trees: [],         // 48 Forest Trees (with colorful fruits/blossoms!)
+    flowersStones: [], // 44 Flowers (all 6 colors) & Mossy Stones
+    animals: [],       // 10 Forest Animals
+
+    drag: {
+      active: false,
+      pointerId: null,
+      startX: 0,
+      startY: 0,
+      currX: 0,
+      currY: 0,
+      moved: false
+    }
+  };
+
+  function initWorld() {
+    game.time = 0;
+    game.lastInputTime = 0;
+    game.cameraX = 0;
+
+    game.colorBands = [1, 1, 1, 1, 1, 1];
+    game.targetColorBands = [1, 1, 1, 1, 1, 1];
+    game.paletteBoost = 1;
+    game.targetPaletteBoost = 1;
+    game.whiteness = 0;
+    game.targetWhiteness = 0;
+    game.darkness = 0;
+    game.targetDarkness = 0;
+
+    game.hero.x = START_X;
+    game.hero.vx = 0;
+    game.hero.scale = 1;
+    game.hero.targetScale = 1;
+    game.hero.walkCycle = 0;
+    game.hero.stepAccum = 0;
+    game.hero.jumpY = 0;
+    game.hero.jumpVy = 0;
+    game.hero.facing = 1;
+
+    game.heldItems = ITEM_DEFS.map(d => d.id);
+    game.placedItems = [];
+    game.flyingItems = [];
+    game.footprints = [];
+    game.totalDistance = 0;
+    game.lastFootprintX = START_X;
+    game.cheerWisps = [];
+    game.cheerTimer = 1.6;
+    game.particles = [];
+    game.musicNotes = [];
+
+    // 6 Grand Archway Gates, each guarding 1 Color Band
+    game.gates = GATE_XS.map((gx, idx) => ({
+      idx,
+      x: gx,
+      opened: false,
+      openAnim: 0,
+      placedIds: [],
+      colorHue: GATE_COLOR_HUES[idx]
+    }));
+    game.activeGateIdx = -1;
+    game.gateBubbles = [];
+
+    // Treasure Chest
+    game.chest.opened = false;
+    game.chest.openProgress = 0;
+    game.chest.finaleTimer = 0;
+    game.chest.poppedCount = 0;
+    game.chest.returnedItems = [];
+    game.chest.finaleDone = false;
+    game.chest.colorWaveRadius = 0;
+
+    // 48 Forest Trees (>= 30 required) with colorful berries/fruits to show color loss!
+    game.trees = [];
+    const fruitHues = [352, 28, 52, 282];
+    for (let i = 0; i < 48; i++) {
+      const layer = i < 18 ? 0 : (i < 36 ? 1 : 2);
+      const spanX = 80 + (i / 48) * (WORLD_LEN - 140) + Math.sin(i * 7.1) * 42;
+      game.trees.push({
+        x: spanX,
+        layer,
+        kind: i % 3,
+        height: (layer === 0 ? 185 : layer === 1 ? 235 : 275) + (i % 5) * 16,
+        width: (layer === 0 ? 100 : layer === 1 ? 132 : 154) + (i % 4) * 12,
+        hue: 106 + (i % 6) * 6,
+        hasFruit: i % 2 === 0,
+        fruitHue: fruitHues[i % fruitHues.length],
+        swayPhase: i * 1.13,
+        swaySpeed: 0.8 + (i % 5) * 0.16,
+        yOffset: layer === 0 ? -42 : (layer === 1 ? -18 : 26)
+      });
+    }
+
+    // 44 Flowers & Mossy Stones (28 Big 6-Color Flowers + 16 Stones, >= 20 required)
+    game.flowersStones = [];
+    const flowerBandHues = [350, 28, 50, 135, 205, 285];
+    for (let i = 0; i < 44; i++) {
+      const isFlower = i < 28;
+      const fx = 110 + ((i * 97) % (WORLD_LEN - 220));
+      const side = (i % 2 === 0) ? -1 : 1;
+      game.flowersStones.push({
+        isFlower,
+        x: fx,
+        side,
+        offsetRatio: 0.55 + (i % 5) * 0.18,
+        hue: flowerBandHues[i % flowerBandHues.length],
+        size: isFlower ? (13 + (i % 4) * 3) : (14 + (i % 5) * 4),
+        phase: i * 0.85
+      });
+    }
+
+    // 10 Lively Forest Animals (>= 5 required) across all color bands
+    const animalTemplates = [
+      { kind: 'bunny',     homeX: 430,  range: 110, speed: 44, yOff: -24, hue: 350, light: 88 },
+      { kind: 'bird',      homeX: 600,  range: 190, speed: 70, yOff: -205, hue: 205, light: 60 },
+      { kind: 'squirrel',  homeX: 1010, range: 120, speed: 58, yOff: -28, hue: 26,  light: 52 },
+      { kind: 'butterfly', homeX: 1160, range: 150, speed: 50, yOff: -135, hue: 50,  light: 62 },
+      { kind: 'deer',      homeX: 1550, range: 100, speed: 26, yOff: -38, hue: 30,  light: 58 },
+      { kind: 'fox',       homeX: 2090, range: 130, speed: 48, yOff: -22, hue: 18,  light: 56 },
+      { kind: 'owl',       homeX: 2630, range: 20,  speed: 8,  yOff: -210, hue: 280, light: 54 },
+      { kind: 'hedgehog',  homeX: 3170, range: 95,  speed: 24, yOff: 38,  hue: 28,  light: 46 },
+      { kind: 'bird',      homeX: 3340, range: 180, speed: 62, yOff: -190, hue: 200, light: 64 },
+      { kind: 'bunny',     homeX: 3720, range: 100, speed: 40, yOff: -24, hue: 48,  light: 86 }
+    ];
+    game.animals = animalTemplates.map((a, idx) => ({
+      ...a,
+      x: a.homeX,
+      dir: idx % 2 === 0 ? 1 : -1,
+      phase: idx * 1.4,
+      hopY: 0,
+      happyTimer: 0
+    }));
+
+    // Continuous Ambient Drifting Leaves & Light Motes
+    game.ambientMotes = [];
+    for (let i = 0; i < 38; i++) {
+      game.ambientMotes.push({
+        x: Math.random() * 1300,
+        y: Math.random() * 768,
+        vx: -15 - Math.random() * 20,
+        vy: 8 + Math.random() * 15,
+        size: 4 + Math.random() * 4,
+        phase: Math.random() * Math.PI * 2,
+        isLeaf: i % 2 === 0,
+        hue: GATE_COLOR_HUES[i % 6]
+      });
+    }
+
+    recalculateProgression();
+  }
+
+  // =========================================================================
+  // STAGE-BY-STAGE COLOR SUBTRACTION & HERO SHRINKING
+  // =========================================================================
+  function hasItem(id) {
+    if (game.chest.opened && game.chest.returnedItems.includes(id)) return true;
+    return game.heldItems.includes(id);
+  }
+
+  function recalculateProgression() {
+    const dropped = 12 - game.heldItems.length;
+
+    // Finale: Each item popping out of the chest restores the 6 colors & full hero size!
+    if (game.chest.opened && game.chest.poppedCount > 0) {
+      const ratio = game.chest.poppedCount / 12;
+      for (let b = 0; b < 6; b++) {
+        const bandTrigger = (b * 2) / 12;
+        game.targetColorBands[b] = Math.max(0, Math.min(1, (ratio - bandTrigger) * 4.5));
+      }
+      game.targetPaletteBoost = 0.25 + ratio * 0.75;
+      game.targetWhiteness = (1 - ratio) * 0.80;
+      game.targetDarkness = (1 - ratio) * 0.48;
+      game.hero.targetScale = 0.37 + ratio * 0.63;
+      return;
+    }
+
+    // Each Gate i (2 items placed) drains Color Band i completely (1st item -> 40%, 2nd item -> 0%)
+    for (let b = 0; b < 6; b++) {
+      const gateCount = game.gates[b]
+        ? (game.gates[b].placedIds.length + game.flyingItems.filter(f => f.gateIdx === b && f.mode === 'toPedestal').length)
+        : 0;
+      if (gateCount >= 2) {
+        game.targetColorBands[b] = 0.0;
+      } else if (gateCount === 1) {
+        game.targetColorBands[b] = 0.38;
+      } else {
+        game.targetColorBands[b] = 1.0;
+      }
+    }
+
+    // Extra global color & brightness effects from Palette and Sun Lantern
+    game.targetPaletteBoost = game.heldItems.includes('palette') ? 1.0 : 0.62;
+    let white = (dropped / 12) * 0.78;
+    if (!game.heldItems.includes('palette')) white += 0.08;
+    game.targetWhiteness = Math.min(0.88, white);
+
+    let dark = (dropped / 12) * 0.42;
+    if (!game.heldItems.includes('lantern')) dark += 0.14;
+    game.targetDarkness = Math.min(0.56, dark);
+
+    // Visible Step-by-Step Hero Shrinking at EVERY single item/gate!
+    // 0 dropped: 1.00 -> Gate1: 0.88 -> Gate2: 0.77 -> Gate3: 0.66 -> Gate4: 0.56 -> Gate5: 0.46 -> Gate6: 0.37
+    const scaleSteps = [
+      1.00, 0.94, 0.88, 0.82, 0.77, 0.71, 0.66,
+      0.61, 0.56, 0.51, 0.46, 0.41, 0.37
+    ];
+    let sc = scaleSteps[Math.min(12, dropped)];
+    if (!game.heldItems.includes('gem')) sc = Math.min(sc, sc - 0.03);
+    game.hero.targetScale = Math.max(0.36, sc);
+  }
+
+  function getHeroMaxSpeed() {
+    if (game.chest.opened) return 260;
+    const dropped = 12 - game.heldItems.length;
+    let spd = 315; // Brisk initial pace!
+    if (!game.heldItems.includes('boots')) spd -= 35;
+    if (!game.heldItems.includes('feather')) spd -= 45;
+    spd -= dropped * 11;
+    return Math.max(108, spd);
+  }
+
+  // Narrowing path half-width at world X
+  function getPathHalfWidth(wx) {
+    if (game.chest.opened && game.chest.poppedCount >= 3) {
+      const grow = Math.min(1, (game.chest.poppedCount - 2) / 9);
+      const raw = getRawPathHalfWidth(wx);
+      return raw + (82 - raw) * grow;
+    }
+    return getRawPathHalfWidth(wx);
+  }
+
+  function getRawPathHalfWidth(wx) {
+    const widths = [82, 69, 57, 46, 36, 27, 19];
+    if (wx <= GATE_XS[0]) return widths[0];
+    for (let i = 0; i < GATE_XS.length - 1; i++) {
+      if (wx <= GATE_XS[i + 1]) {
+        const t = (wx - GATE_XS[i]) / (GATE_XS[i + 1] - GATE_XS[i]);
+        const s = t * t * (3 - 2 * t);
+        return widths[i] + (widths[i + 1] - widths[i]) * s;
+      }
+    }
+    const t = Math.min(1, Math.max(0, (wx - GATE_XS[5]) / 260));
+    return widths[5] + (widths[6] - widths[5]) * t;
+  }
+
+  // Get exact world coordinates of the 2 Side-by-Side Stone Pedestals beside a Gate
+  function getPedestalPos(gate, slotIdx) {
+    const groundY = VH * 0.76;
+    // Placed clearly side-by-side right next to the gate's left pillar!
+    const px = gate.x - (slotIdx === 0 ? 156 : 88);
+    const py = groundY - 46;
+    return { px, py };
+  }
+
+  function buildGateBubbles(gateIdx) {
+    const gate = game.gates[gateIdx];
+    if (!gate || gate.opened) {
+      game.gateBubbles = [];
+      return;
+    }
+
+    const themePriority = [
+      ['sword', 'shield', 'crown', 'cape'],
+      ['boots', 'harp', 'drum', 'crown'],
+      ['drum', 'palette', 'lantern', 'cape'],
+      ['lantern', 'crown', 'cape', 'gem'],
+      ['cape', 'gem', 'feather', 'star'],
+      ['feather', 'star']
+    ][gateIdx] || [];
+
+    const sorted = [...game.heldItems].sort((a, b) => {
+      const ia = themePriority.indexOf(a);
+      const ib = themePriority.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return 0;
+    });
+
+    const flyingIds = game.flyingItems.map(f => f.id);
+    const available = sorted.filter(id => !flyingIds.includes(id));
+    const choices = available.slice(0, Math.min(4, available.length));
+
+    const groundY = VH * 0.76;
+    const centerX = gate.x - 185;
+    const centerY = groundY - 258;
+    const count = choices.length;
+
+    game.gateBubbles = choices.map((id, i) => {
+      const def = ITEM_DEFS.find(d => d.id === id);
+      const spread = count === 1 ? 0 : (i - (count - 1) / 2);
+      return {
+        id,
+        def,
+        worldX: centerX + spread * 112,
+        worldY: centerY + Math.abs(spread) * 18,
+        radius: 48,
+        featured: i === 0,
+        phase: i * 1.1
+      };
+    });
+  }
+
+  function selectGateBubble(bubble) {
+    const gate = game.gates[game.activeGateIdx];
+    if (!gate || gate.opened) return;
+    const pendingCount = gate.placedIds.length + game.flyingItems.filter(f => f.gateIdx === gate.idx && f.mode === 'toPedestal').length;
+    if (pendingCount >= 2) return;
+
+    const idxInHeld = game.heldItems.indexOf(bubble.id);
+    if (idxInHeld === -1) return;
+    game.heldItems.splice(idxInHeld, 1);
+
+    const slotIdx = pendingCount;
+    const { px, py } = getPedestalPos(gate, slotIdx);
+
+    spawnBurst(bubble.worldX, bubble.worldY, bubble.def.hue, 20);
+    AudioSys.playItemDrop(12 - game.heldItems.length);
+
+    game.flyingItems.push({
+      mode: 'toPedestal',
+      id: bubble.id,
+      def: bubble.def,
+      gateIdx: gate.idx,
+      slotIdx,
+      startX: bubble.worldX,
+      startY: bubble.worldY,
+      targetX: px,
+      targetY: py - 34,
+      t: 0,
+      dur: 0.50
+    });
+
+    recalculateProgression();
+    buildGateBubbles(gate.idx);
+  }
+
+  function spawnBurst(wx, wy, hue, count = 16) {
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + Math.random() * 0.3;
+      const spd = 50 + Math.random() * 120;
+      game.particles.push({
+        x: wx,
+        y: wy,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 28,
+        size: 5 + Math.random() * 5,
+        hue: hue + (Math.random() * 22 - 11),
+        life: 1,
+        decay: 0.9 + Math.random() * 0.5
+      });
+    }
+  }
+
+  // =========================================================================
+  // TOUCH & POINTER INPUT (Tap & Drag Only, Zero Text Required)
+  // =========================================================================
+  function toVirtualCoords(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      vx: (clientX - rect.left) / viewScale,
+      vy: (clientY - rect.top) / viewScale
+    };
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    AudioSys.unlock();
+    game.lastInputTime = game.time;
+    const { vx, vy } = toVirtualCoords(e.clientX, e.clientY);
+
+    if (!game.started) {
+      game.started = true;
+      AudioSys.playGateOpen();
+      spawnBurst(game.hero.x, VH * 0.76 - 90, 48, 26);
+      return;
+    }
+
+    if (game.chest.finaleDone) {
+      const rx = VW - 88;
+      const ry = VH - 84;
+      if (Math.hypot(vx - rx, vy - ry) <= 58) {
+        AudioSys.playGateOpen();
+        initWorld();
+        return;
+      }
+    }
+
+    const worldX = game.cameraX + vx;
+    const groundY = VH * 0.76;
+
+    // 1. Tap Floating Choice Bubbles at Gate (or tap the Glowing Ring Pedestal itself!)
+    if (game.activeGateIdx !== -1 && game.gateBubbles.length > 0) {
+      for (let i = 0; i < game.gateBubbles.length; i++) {
+        const b = game.gateBubbles[i];
+        const bobY = b.worldY + Math.sin(game.time * 3.4 + b.phase) * 7;
+        if (Math.hypot(worldX - b.worldX, vy - bobY) <= b.radius + 16) {
+          selectGateBubble(b);
+          return;
+        }
+      }
+      // Also allow tapping directly on the Glowing Ring Pedestal to place the featured item!
+      const gate = game.gates[game.activeGateIdx];
+      for (let s = 0; s < 2; s++) {
+        const { px, py } = getPedestalPos(gate, s);
+        if (Math.hypot(worldX - px, vy - (py - 32)) <= 46) {
+          selectGateBubble(game.gateBubbles[0]);
+          return;
+        }
+      }
+    }
+
+    // 2. Tap Top-Left Bright Collection Ribbon Icons -> Sends cheering light from behind!
+    if (vy >= 8 && vy <= 68 && vx >= 14 && vx <= 14 + 586) {
+      const slot = Math.floor((vx - 22) / 47);
+      if (slot >= 0 && slot < game.placedItems.length) {
+        const p = game.placedItems[slot];
+        p.hudPop = 1.0;
+        launchCheerWisp(p);
+        AudioSys.playCheerTwinkle();
+        return;
+      }
+    }
+
+    // 3. Tap Treasure Chest when nearby
+    if (!game.chest.opened && game.hero.x >= CHEST_X - 210) {
+      if (Math.hypot(worldX - CHEST_X, vy - (groundY - 48)) <= 120) {
+        openTreasureChest();
+        return;
+      }
+    }
+
+    // 4. Tap Orbiting Returned Items during Finale
+    if (game.chest.opened) {
+      for (const ret of game.chest.returnedItems) {
+        const idx = ITEM_DEFS.findIndex(d => d.id === ret);
+        const ang = game.time * 1.35 + (idx / 12) * Math.PI * 2;
+        const ox = game.hero.x + Math.cos(ang) * 155;
+        const oy = (groundY - 95) + Math.sin(ang) * 78;
+        if (Math.hypot(worldX - ox, vy - oy) <= 46) {
+          spawnBurst(ox, oy, ITEM_DEFS[idx].hue, 18);
+          AudioSys.playChestPop(idx);
+          if (game.hero.jumpY === 0) game.hero.jumpVy = -360;
+          return;
+        }
+      }
+    }
+
+    // 5. Tap directly on the Big Hero -> Jump if Winged Boots held!
+    const heroH = 175 * game.hero.scale;
+    const heroCenterY = groundY - heroH * 0.5 + game.hero.jumpY;
+    if (Math.hypot(worldX - game.hero.x, vy - heroCenterY) <= Math.max(48, 76 * game.hero.scale)) {
+      if (hasItem('boots') && game.hero.jumpY === 0) {
+        game.hero.jumpVy = -410;
+        AudioSys.playJump();
+        spawnBurst(game.hero.x, groundY, 45, 12);
+      }
+    }
+
+    // 6. Tap Forest Animals -> Happy chirp & hop
+    for (const an of game.animals) {
+      const ay = groundY + an.yOff + an.hopY;
+      if (Math.hypot(worldX - an.x, vy - ay) <= 50) {
+        an.happyTimer = 1.1;
+        an.hopY = -20;
+        AudioSys.playAnimalChirp(an.kind);
+        spawnBurst(an.x, ay - 10, 348, 9);
+        return;
+      }
+    }
+
+    // 7. Start Drag / Hold-Drag to Move Hero
+    game.drag.active = true;
+    game.drag.pointerId = e.pointerId;
+    game.drag.startX = vx;
+    game.drag.startY = vy;
+    game.drag.currX = vx;
+    game.drag.currY = vy;
+    game.drag.moved = false;
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    e.preventDefault();
+    if (!game.drag.active || e.pointerId !== game.drag.pointerId) return;
+    game.lastInputTime = game.time;
+    const { vx, vy } = toVirtualCoords(e.clientX, e.clientY);
+    if (Math.hypot(vx - game.drag.startX, vy - game.drag.startY) > 5) {
+      game.drag.moved = true;
+    }
+    game.drag.currX = vx;
+    game.drag.currY = vy;
+  }, { passive: false });
+
+  function endDrag(e) {
+    if (game.drag.active && (!e || e.pointerId === game.drag.pointerId)) {
+      game.drag.active = false;
+      game.drag.pointerId = null;
+    }
+  }
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+
+  function openTreasureChest() {
+    if (game.chest.opened) return;
+    game.chest.opened = true;
+    game.chest.openProgress = 0.01;
+    game.chest.finaleTimer = 0.18;
+    game.drag.active = false;
+    AudioSys.playGateOpen();
+    spawnBurst(CHEST_X, VH * 0.76 - 54, 48, 34);
+  }
+
+  function launchCheerWisp(placed) {
+    const startX = Math.max(game.cameraX - 30, placed.pedX);
+    game.cheerWisps.push({
+      x: startX,
+      y: placed.pedY - 34,
+      hue: placed.def.hue,
+      id: placed.id,
+      t: 0,
+      phase: Math.random() * Math.PI * 2
+    });
+    placed.pulse = 1.0;
+    placed.hudPop = Math.max(placed.hudPop || 0, 0.7);
+  }
+
+  // =========================================================================
+  // UPDATE SIMULATION (Continuous Lively World — Never Freezes When Idle)
+  // =========================================================================
+  function update(dt) {
+    game.time += dt;
+
+    // Smooth Per-Band Color Subtraction & Hero Scale Interpolation
+    const lerpRate = Math.min(1, dt * 3.0);
+    for (let b = 0; b < 6; b++) {
+      game.colorBands[b] += (game.targetColorBands[b] - game.colorBands[b]) * lerpRate;
+    }
+    game.paletteBoost += (game.targetPaletteBoost - game.paletteBoost) * lerpRate;
+    game.whiteness += (game.targetWhiteness - game.whiteness) * lerpRate;
+    game.darkness += (game.targetDarkness - game.darkness) * lerpRate;
+    game.hero.scale += (game.hero.targetScale - game.hero.scale) * Math.min(1, dt * 3.6);
+
+    if (game.started) {
+      const droppedCount = 12 - game.heldItems.length;
+      AudioSys.updateMusic(
+        dt,
+        hasItem('harp'),
+        hasItem('drum'),
+        droppedCount,
+        game.chest.opened && game.chest.poppedCount >= 4
+      );
+    }
+
+    const groundY = VH * 0.76;
+
+    // Floating musical notes off the Big Harp when held
+    if (game.started && hasItem('harp') && !game.chest.opened) {
+      game.hero.noteTimer -= dt;
+      if (game.hero.noteTimer <= 0) {
+        game.hero.noteTimer = 0.65;
+        const sc = game.hero.scale;
+        game.musicNotes.push({
+          x: game.hero.x - 74 * sc * game.hero.facing,
+          y: groundY - 142 * sc + game.hero.jumpY,
+          vy: -38 - Math.random() * 18,
+          vx: (Math.random() - 0.5) * 24,
+          life: 1.0,
+          hue: Math.random() > 0.5 ? 45 : 335
+        });
+      }
+    }
+    for (let i = game.musicNotes.length - 1; i >= 0; i--) {
+      const n = game.musicNotes[i];
+      n.x += n.vx * dt;
+      n.y += n.vy * dt;
+      n.life -= dt * 0.75;
+      if (n.life <= 0) game.musicNotes.splice(i, 1);
+    }
+
+    // Hero Drag Movement (responsive to both swiping & dragging finger ahead of hero)
+    let desiredDir = 0;
+    if (game.started && game.drag.active && !game.chest.opened) {
+      const fingerWorldX = game.cameraX + game.drag.currX;
+      const dxFromHero = fingerWorldX - game.hero.x;
+      const swipeDelta = game.drag.currX - game.drag.startX;
+      if (game.drag.moved) {
+        if (dxFromHero > 18 || swipeDelta > 16) desiredDir = 1;
+        else if (dxFromHero < -30 || swipeDelta < -24) desiredDir = -1;
+      } else if (dxFromHero > 70) {
+        desiredDir = 1;
+      }
+    }
+
+    // Check Active Gate Ahead
+    let stopX = CHEST_X - 92;
+    let foundActiveGate = -1;
+    for (let i = 0; i < game.gates.length; i++) {
+      const g = game.gates[i];
+      if (!g.opened) {
+        stopX = g.x - 215; // Stop comfortably in front of the pedestals & grand gate
+        if (game.hero.x >= g.x - 245) {
+          foundActiveGate = i;
+        }
+        break;
+      } else {
+        g.openAnim = Math.min(1, g.openAnim + dt * 2.5);
+      }
+    }
+
+    if (foundActiveGate !== game.activeGateIdx) {
+      game.activeGateIdx = foundActiveGate;
+      if (foundActiveGate !== -1) {
+        buildGateBubbles(foundActiveGate);
+      } else {
+        game.gateBubbles = [];
+      }
+    }
+
+    const maxSpd = getHeroMaxSpeed();
+    if (desiredDir !== 0) {
+      if (desiredDir > 0 && game.hero.x >= stopX) {
+        game.hero.vx = 0;
+        if (game.gates[5].opened && !game.chest.opened && game.hero.x >= CHEST_X - 105) {
+          openTreasureChest();
+        }
+      } else {
+        game.hero.vx = desiredDir * maxSpd;
+        game.hero.facing = desiredDir;
+      }
+    } else {
+      game.hero.vx *= Math.pow(0.001, dt);
+      if (Math.abs(game.hero.vx) < 3) game.hero.vx = 0;
+    }
+
+    const prevX = game.hero.x;
+    game.hero.x = Math.max(150, Math.min(stopX, game.hero.x + game.hero.vx * dt));
+    const movedDist = Math.abs(game.hero.x - prevX);
+
+    if (movedDist > 0.2) {
+      game.totalDistance += movedDist;
+      const cycleRate = hasItem('boots') ? 0.052 : (0.072 / Math.max(0.45, game.hero.scale));
+      game.hero.walkCycle += movedDist * cycleRate;
+      game.hero.stepAccum += movedDist;
+
+      const stepInterval = 36 * Math.max(0.45, game.hero.scale);
+      if (game.hero.stepAccum >= stepInterval) {
+        game.hero.stepAccum = 0;
+        AudioSys.playFootstep(hasItem('boots'), game.hero.scale);
+      }
+
+      // Accumulate glowing footprints along the path
+      const fpInterval = 38 * Math.max(0.45, game.hero.scale);
+      if (Math.abs(game.hero.x - game.lastFootprintX) >= fpInterval) {
+        game.lastFootprintX = game.hero.x;
+        const side = (game.footprints.length % 2 === 0 ? -1 : 1) * (8 * game.hero.scale);
+        game.footprints.push({
+          x: game.hero.x,
+          y: groundY + 10 + side,
+          scale: game.hero.scale,
+          booted: hasItem('boots')
+        });
+        if (game.footprints.length > 180) game.footprints.shift();
+      }
+    }
+
+    // Jump physics & idle breathing/blinking
+    if (game.hero.jumpY < 0 || game.hero.jumpVy !== 0) {
+      game.hero.jumpVy += 1050 * dt;
+      game.hero.jumpY += game.hero.jumpVy * dt;
+      if (game.hero.jumpY >= 0) {
+        game.hero.jumpY = 0;
+        game.hero.jumpVy = 0;
+      }
+    }
+
+    game.hero.blinkTimer -= dt;
+    if (game.hero.blinkTimer <= 0) {
+      game.hero.isBlinking = !game.hero.isBlinking;
+      game.hero.blinkTimer = game.hero.isBlinking ? 0.13 : (2.0 + Math.random() * 2.4);
+    }
+    game.hero.idleLook = Math.sin(game.time * 0.95) * (Math.abs(game.hero.vx) < 5 ? 1 : 0);
+
+    // Flying Items (Hero -> Pedestal OR Chest -> Hero Finale)
+    for (let i = game.flyingItems.length - 1; i >= 0; i--) {
+      const f = game.flyingItems[i];
+      f.t += dt / f.dur;
+      if (f.t >= 1) {
+        if (f.mode === 'toPedestal') {
+          const gate = game.gates[f.gateIdx];
+          gate.placedIds.push(f.id);
+          const starIdx = game.placedItems.length;
+          const { px, py } = getPedestalPos(gate, f.slotIdx);
+          game.placedItems.push({
+            id: f.id,
+            def: f.def,
+            gateIdx: f.gateIdx,
+            slotIdx: f.slotIdx,
+            pedX: px,
+            pedY: py,
+            starRatioX: 0.14 + (starIdx / 11) * 0.72,
+            starY: 84 + (starIdx % 3) * 22,
+            pulse: 1.2,
+            hudPop: 1.0
+          });
+          spawnBurst(px, py - 34, f.def.hue, 24);
+          recalculateProgression();
+
+          if (gate.placedIds.length >= 2 && !gate.opened) {
+            gate.opened = true;
+            game.gateBubbles = [];
+            game.activeGateIdx = -1;
+            AudioSys.playGateOpen();
+            spawnBurst(gate.x, groundY - 120, gate.colorHue, 34);
+          }
+        } else if (f.mode === 'fromChest') {
+          game.chest.returnedItems.push(f.id);
+          spawnBurst(game.hero.x, groundY - 90, f.def.hue, 20);
+          if (f.id === 'boots' && game.hero.jumpY === 0) {
+            game.hero.jumpVy = -370;
+          }
+        }
+        game.flyingItems.splice(i, 1);
+      }
+    }
+
+    // Left-Behind Items Glowing & Sending Cheering Light Streams From Behind!
+    for (const p of game.placedItems) {
+      if (p.pulse > 0) p.pulse = Math.max(0, p.pulse - dt * 1.1);
+      if (p.hudPop > 0) p.hudPop = Math.max(0, p.hudPop - dt * 2.2);
+    }
+    if (game.started && game.placedItems.length > 0 && !game.chest.opened) {
+      game.cheerTimer -= dt;
+      if (game.cheerTimer <= 0) {
+        game.cheerTimer = Math.max(0.65, 2.0 - game.placedItems.length * 0.11);
+        const pick = game.placedItems[Math.floor(Math.random() * game.placedItems.length)];
+        launchCheerWisp(pick);
+      }
+    }
+
+    for (let i = game.cheerWisps.length - 1; i >= 0; i--) {
+      const w = game.cheerWisps[i];
+      w.t += dt;
+      const targetX = game.hero.x - 16;
+      const targetY = groundY - 82 * game.hero.scale;
+      const dx = targetX - w.x;
+      w.x += Math.max(290, dx * 3.0) * dt;
+      w.y += (targetY + Math.sin(w.t * 8.5 + w.phase) * 26 - w.y) * Math.min(1, dt * 5.0);
+      if (w.x >= game.hero.x - 18 || w.t > 4.0) {
+        spawnBurst(game.hero.x, targetY, w.hue, 8);
+        game.cheerWisps.splice(i, 1);
+      }
+    }
+
+    // Treasure Chest Finale Reversal Chain Reaction
+    if (game.chest.opened) {
+      game.chest.openProgress = Math.min(1, game.chest.openProgress + dt * 2.4);
+      game.chest.colorWaveRadius += dt * 820;
+
+      if (game.chest.poppedCount < game.placedItems.length) {
+        game.chest.finaleTimer -= dt;
+        if (game.chest.finaleTimer <= 0) {
+          const item = game.placedItems[game.chest.poppedCount];
+          game.chest.poppedCount++;
+          game.chest.finaleTimer = 0.22;
+          item.pulse = 1.3;
+          item.hudPop = 1.0;
+
+          AudioSys.playChestPop(game.chest.poppedCount - 1);
+          spawnBurst(CHEST_X, groundY - 68, item.def.hue, 24);
+
+          game.flyingItems.push({
+            mode: 'fromChest',
+            id: item.id,
+            def: item.def,
+            startX: CHEST_X,
+            startY: groundY - 68,
+            targetX: game.hero.x,
+            targetY: groundY - 96,
+            t: 0,
+            dur: 0.58
+          });
+          recalculateProgression();
+        }
+      } else if (!game.chest.finaleDone && game.flyingItems.length === 0) {
+        game.chest.finaleDone = true;
+        AudioSys.playGateOpen();
+        spawnBurst(game.hero.x, groundY - 120, 48, 42);
+      }
+    }
+
+    // Autonomous Lively Animals
+    for (let i = 0; i < game.animals.length; i++) {
+      const an = game.animals[i];
+      an.phase += dt * 3.5;
+
+      if (game.chest.opened && i >= 5) {
+        const gatherX = CHEST_X - 240 + (i - 5) * 95;
+        if (Math.abs(an.x - gatherX) > 12) {
+          an.dir = gatherX > an.x ? 1 : -1;
+          an.x += an.dir * 95 * dt;
+        }
+        an.hopY = -Math.abs(Math.sin(game.time * 5.4 + i)) * 20;
+        continue;
+      }
+
+      if (an.kind === 'owl') {
+        an.hopY = Math.sin(game.time * 1.6 + an.phase) * 4;
+      } else {
+        an.x += an.dir * an.speed * dt;
+        if (an.x > an.homeX + an.range) {
+          an.x = an.homeX + an.range;
+          an.dir = -1;
+        } else if (an.x < an.homeX - an.range) {
+          an.x = an.homeX - an.range;
+          an.dir = 1;
+        }
+
+        if (an.kind === 'bunny' || an.kind === 'squirrel' || an.kind === 'fox') {
+          an.hopY = -Math.abs(Math.sin(an.phase * 1.4)) * (an.kind === 'bunny' ? 18 : 9);
+        } else if (an.kind === 'bird' || an.kind === 'butterfly') {
+          an.hopY = Math.sin(an.phase * 1.1) * 24;
+        } else {
+          an.hopY = 0;
+        }
+      }
+
+      if (an.happyTimer > 0) {
+        an.happyTimer = Math.max(0, an.happyTimer - dt);
+        an.hopY -= Math.abs(Math.sin(game.time * 14)) * 16;
+      }
+    }
+
+    // Continuous Drifting Leaves & Light Motes
+    for (const m of game.ambientMotes) {
+      m.x += (m.vx + Math.sin(game.time * 1.2 + m.phase) * 14) * dt;
+      m.y += (m.vy + Math.cos(game.time * 0.9 + m.phase) * 8) * dt;
+      if (m.x < -30) m.x = VW + 30;
+      if (m.x > VW + 40) m.x = -20;
+      if (m.y > VH + 20) {
+        m.y = -20;
+        m.x = Math.random() * VW;
+      }
+    }
+
+    // Sparkle Particles
+    for (let i = game.particles.length - 1; i >= 0; i--) {
+      const p = game.particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 120 * dt;
+      p.life -= p.decay * dt;
+      if (p.life <= 0) game.particles.splice(i, 1);
+    }
+
+    // Camera Follow (keeps previous gate pedestals visible longer on the left!)
+    const idealCam = game.chest.opened
+      ? (CHEST_X - VW * 0.56)
+      : (game.hero.x - VW * 0.40);
+    const clampedCam = Math.max(0, Math.min(WORLD_LEN - VW, idealCam));
+    game.cameraX += (clampedCam - game.cameraX) * Math.min(1, dt * 5.5);
+  }
+
+  // =========================================================================
+  // LARGE, CRISP STORYBOOK ITEM ARTWORK (With Bold Sticker Outlines!)
+  // =========================================================================
+  function drawStarShape(cx, cy, spikes, outerR, innerR, fillStyle, strokeStyle = null, lw = 2) {
+    ctx.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const rad = i % 2 === 0 ? outerR : innerR;
+      const ang = (i * Math.PI) / spikes - Math.PI / 2;
+      const px = cx + Math.cos(ang) * rad;
+      const py = cy + Math.sin(ang) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = fillStyle;
+    ctx.fill();
+    if (strokeStyle) {
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = lw;
+      ctx.stroke();
+    }
+  }
+
+  // Every item is drawn bold, high-contrast, and outlined so 5-year-olds spot it instantly
+  function drawItemIcon(id, x, y, r, pure = true) {
+    const col = pure ? pureColor : wColor;
+    const outline = 'rgba(42, 34, 28, 0.88)';
+    ctx.save();
+    ctx.translate(x, y);
+    const s = r / 28;
+    ctx.scale(s, s);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    switch (id) {
+      case 'sword': {
+        ctx.rotate(-0.48);
+        // Gleaming wide blade
+        ctx.fillStyle = col(204, 48, 90);
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(0, -27);
+        ctx.lineTo(8, -16);
+        ctx.lineTo(6, 8);
+        ctx.lineTo(-6, 8);
+        ctx.lineTo(-8, -16);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        // Blade center shine
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(0, -21);
+        ctx.lineTo(0, 5);
+        ctx.stroke();
+        // Golden crossguard & hilt
+        ctx.fillStyle = col(46, 96, 54);
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 2.8;
+        rrPath(-14, 6, 28, 7, 3.5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = col(12, 78, 48);
+        rrPath(-4, 13, 8, 10, 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = col(46, 96, 56);
+        ctx.beginPath();
+        ctx.arc(0, 25, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+      case 'shield': {
+        ctx.fillStyle = col(220, 82, 54);
+        ctx.strokeStyle = col(46, 96, 58);
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(0, -22);
+        ctx.lineTo(19, -15);
+        ctx.quadraticCurveTo(19, 12, 0, 24);
+        ctx.quadraticCurveTo(-19, 12, -19, -15);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        drawStarShape(0, -1, 5, 10, 4.6, col(48, 98, 66), outline, 1.8);
+        break;
+      }
+      case 'boots': {
+        ctx.fillStyle = col(10, 86, 54);
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-12, -16);
+        ctx.lineTo(3, -16);
+        ctx.lineTo(3, 3);
+        ctx.lineTo(16, 5);
+        ctx.quadraticCurveTo(20, 12, 15, 18);
+        ctx.lineTo(-12, 18);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        // Golden cuff
+        ctx.fillStyle = col(46, 95, 58);
+        rrPath(-14, -19, 19, 6, 3);
+        ctx.fill();
+        ctx.stroke();
+        // Big white angel wing on boot
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(-9, -4);
+        ctx.quadraticCurveTo(-27, -18, -22, -4);
+        ctx.quadraticCurveTo(-26, 4, -10, 5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+      case 'harp': {
+        // Harp strings
+        ctx.strokeStyle = '#fff9d6';
+        ctx.lineWidth = 2.2;
+        for (let sx = -7; sx <= 7; sx += 4.5) {
+          ctx.beginPath();
+          ctx.moveTo(sx, -14);
+          ctx.lineTo(sx - 1, 13);
+          ctx.stroke();
+        }
+        // Golden harp frame
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 8;
+        ctx.beginPath();
+        ctx.moveTo(-13, 17);
+        ctx.lineTo(-13, -16);
+        ctx.quadraticCurveTo(4, -23, 16, -9);
+        ctx.quadraticCurveTo(15, 12, -13, 17);
+        ctx.stroke();
+        ctx.strokeStyle = col(45, 96, 56);
+        ctx.lineWidth = 5;
+        ctx.stroke();
+        break;
+      }
+      case 'drum': {
+        ctx.fillStyle = col(14, 86, 52);
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 3;
+        rrPath(-18, -10, 36, 24, 6);
+        ctx.fill();
+        ctx.stroke();
+        // Zig-zag parade cords
+        ctx.strokeStyle = col(46, 96, 62);
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(-15, -5);
+        ctx.lineTo(-7, 11);
+        ctx.lineTo(0, -5);
+        ctx.lineTo(7, 11);
+        ctx.lineTo(15, -5);
+        ctx.stroke();
+        // Drum head
+        ctx.fillStyle = '#fff6df';
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.ellipse(0, -10, 18, 6.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+      case 'palette': {
+        ctx.fillStyle = col(34, 64, 70);
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 22, 17, -0.18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        // Big vivid rainbow paint dabs
+        const blobs = [[-10, -6, 352], [-1, -9, 50], [9, -5, 130], [9, 5, 210]];
+        for (const [bx, by, bh] of blobs) {
+          ctx.fillStyle = col(bh, 92, 56);
+          ctx.beginPath();
+          ctx.arc(bx, by, 4.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        }
+        // Thumb hole
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(-8, 6, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+      case 'lantern': {
+        // Warm sun halo
+        ctx.fillStyle = col(44, 98, 64, 0.38);
+        ctx.beginPath();
+        ctx.arc(0, 2, 24, 0, Math.PI * 2);
+        ctx.fill();
+        // Handle ring
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.arc(0, -15, 7, Math.PI, 0);
+        ctx.stroke();
+        // Glowing glass body
+        ctx.fillStyle = col(46, 98, 64);
+        rrPath(-12, -11, 24, 25, 6);
+        ctx.fill();
+        ctx.stroke();
+        // Bright inner flame
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.ellipse(0, 2, 5.5, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // Cap & base
+        ctx.fillStyle = col(28, 68, 36);
+        rrPath(-14, -14, 28, 5, 2.5);
+        ctx.fill();
+        ctx.stroke();
+        rrPath(-14, 12, 28, 5, 2.5);
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+      case 'crown': {
+        ctx.fillStyle = col(47, 98, 56);
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-19, 13);
+        ctx.lineTo(-21, -10);
+        ctx.lineTo(-9, 1);
+        ctx.lineTo(0, -17);
+        ctx.lineTo(9, 1);
+        ctx.lineTo(21, -10);
+        ctx.lineTo(19, 13);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        // Ruby & emerald crown jewels
+        ctx.fillStyle = col(350, 90, 56);
+        ctx.beginPath();
+        ctx.arc(0, 4, 4.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+      case 'cape': {
+        ctx.fillStyle = col(352, 86, 52);
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-10, -18);
+        ctx.lineTo(10, -18);
+        ctx.quadraticCurveTo(23, 6, 18, 20);
+        ctx.quadraticCurveTo(0, 14, -18, 20);
+        ctx.quadraticCurveTo(-23, 6, -10, -18);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        // Golden clasp
+        ctx.fillStyle = col(46, 96, 58);
+        ctx.beginPath();
+        ctx.arc(0, -15, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+      case 'gem': {
+        ctx.fillStyle = col(168, 86, 52);
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(0, -22);
+        ctx.lineTo(17, -3);
+        ctx.lineTo(0, 22);
+        ctx.lineTo(-17, -3);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = col(168, 92, 80);
+        ctx.beginPath();
+        ctx.moveTo(0, -19);
+        ctx.lineTo(9, -3);
+        ctx.lineTo(0, 6);
+        ctx.lineTo(-9, -3);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'feather': {
+        ctx.rotate(0.42);
+        ctx.fillStyle = col(136, 80, 58);
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        ctx.moveTo(0, -24);
+        ctx.quadraticCurveTo(17, -5, 5, 16);
+        ctx.lineTo(0, 23);
+        ctx.lineTo(-4, 16);
+        ctx.quadraticCurveTo(-16, -5, 0, -24);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(0, -19);
+        ctx.lineTo(0, 21);
+        ctx.stroke();
+        break;
+      }
+      case 'star':
+      default: {
+        drawStarShape(0, 0, 5, 22, 10, col(50, 98, 60), outline, 3);
+        drawStarShape(0, 0, 5, 10, 4.5, '#fffbe0');
+        break;
+      }
+    }
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // FIX 1: LARGE HERO WITH CLEAR, LARGE VISIBLE ITEMS ON & AROUND BODY
+  // =========================================================================
+  function drawHero() {
+    const groundY = VH * 0.76;
+    const h = game.hero;
+    const moving = Math.abs(h.vx) > 4;
+    const hasBoots = hasItem('boots');
+    const strideBounce = moving
+      ? (hasBoots ? -Math.abs(Math.sin(h.walkCycle)) * 22 : -Math.abs(Math.sin(h.walkCycle)) * 6)
+      : Math.sin(game.time * 2.4) * 3;
+
+    // Correctly transform world X -> screen X!
+    const screenX = h.x - game.cameraX;
+    const screenY = groundY + h.jumpY + strideBounce;
+    const outline = 'rgba(42, 34, 28, 0.88)';
+
+    ctx.save();
+    ctx.translate(screenX, screenY);
+
+    // Ground shadow
+    ctx.fillStyle = 'rgba(20, 26, 22, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(0, -strideBounce - h.jumpY + 6, 44 * h.scale, 13 * h.scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.scale(h.facing * h.scale, h.scale);
+
+    // 1. BIG BILLOWING RED CAPE (behind hero)
+    if (hasItem('cape')) {
+      const wave = Math.sin(game.time * 6 + h.walkCycle) * (moving ? 14 : 5);
+      ctx.fillStyle = wColor(352, 86, 52);
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(-10, -104);
+      ctx.quadraticCurveTo(-56, -62, -68 + wave, -12);
+      ctx.quadraticCurveTo(-36, -6, -14 + wave * 0.4, -14);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 2. FLOATING COMPANION ITEMS WITH SOFT HALOS AROUND BODY (Harp & Palette)
+    if (!game.chest.opened) {
+      const bob1 = Math.sin(game.time * 3.0) * 6;
+      const bob2 = Math.cos(game.time * 2.8) * 6;
+      if (hasItem('harp')) {
+        ctx.fillStyle = 'rgba(255, 250, 220, 0.65)';
+        ctx.strokeStyle = pureColor(45, 92, 60, 0.8);
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(-78, -134 + bob1, 31, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        drawItemIcon('harp', -78, -134 + bob1, 26, false);
+      }
+      if (hasItem('palette')) {
+        ctx.fillStyle = 'rgba(255, 250, 220, 0.65)';
+        ctx.strokeStyle = pureColor(332, 80, 66, 0.8);
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(-74, -64 + bob2, 30, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        drawItemIcon('palette', -74, -64 + bob2, 25, false);
+      }
+    }
+
+    // 3. LEGS & OVERSIZED WINGED JUMP BOOTS (or bare feet when dropped)
+    const legSwing = moving ? Math.sin(h.walkCycle) * 16 : 0;
+    for (const side of [-1, 1]) {
+      const lx = side * 14 + side * legSwing * 0.65;
+      ctx.strokeStyle = hasItem('star') ? wColor(28, 38, 36) : '#7c7d82';
+      ctx.lineWidth = 10;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(side * 13, -36);
+      ctx.lineTo(lx, -8);
+      ctx.stroke();
+
+      if (hasBoots) {
+        ctx.save();
+        ctx.translate(lx + 2, -10);
+        ctx.fillStyle = wColor(10, 86, 52);
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 3;
+        rrPath(-11, -10, 26, 18, 6);
+        ctx.fill();
+        ctx.stroke();
+        // Big white boot wing
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(-8, -4);
+        ctx.quadraticCurveTo(-24, -16, -19, -3);
+        ctx.quadraticCurveTo(-22, 4, -8, 4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.fillStyle = hasItem('star') ? wColor(28, 48, 80) : '#f0f0f2';
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.ellipse(lx + 3, -3, 9, 5.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // 4. BIG TUNIC / BODY (turns pure snow-white when the final Star Badge is left behind)
+    const hasStarBadge = hasItem('star');
+    ctx.fillStyle = hasStarBadge ? wColor(206, 76, 54) : '#f4f4f6';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(-30, -30);
+    ctx.quadraticCurveTo(-28, -100, 0, -104);
+    ctx.quadraticCurveTo(28, -100, 30, -30);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Golden belt if any items held
+    if (hasStarBadge) {
+      ctx.fillStyle = wColor(45, 92, 56);
+      rrPath(-28, -52, 56, 9, 4);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 5. CHEST ITEMS: POWER GEM, STAR BADGE, AND PARADE DRUM
+    if (hasItem('gem') && hasStarBadge) {
+      drawItemIcon('gem', 10, -78, 19, false);
+      drawItemIcon('star', -13, -80, 17, true);
+    } else if (hasItem('gem')) {
+      drawItemIcon('gem', 2, -78, 22, false);
+    } else if (hasStarBadge) {
+      drawItemIcon('star', 2, -76, 22, true);
+    }
+
+    if (hasItem('drum')) {
+      drawItemIcon('drum', -4, -36, 22, false);
+    }
+
+    // 6. BIG CHEERFUL HEAD & FACE (64px wide!)
+    ctx.fillStyle = hasStarBadge ? wColor(28, 70, 85) : '#f8f7f5';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(0, -132, 32, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Rosy cheeks
+    if (game.colorBands[0] > 0.2 || game.chest.opened) {
+      ctx.fillStyle = wColor(350, 84, 74, 0.6);
+      ctx.beginPath();
+      ctx.arc(-14, -125, 6, 0, Math.PI * 2);
+      ctx.arc(19, -125, 6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Expressive eyes
+    const lookX = 5 + h.idleLook * 3;
+    ctx.fillStyle = '#262a2c';
+    if (h.isBlinking) {
+      ctx.lineWidth = 3.2;
+      ctx.strokeStyle = '#262a2c';
+      ctx.beginPath();
+      ctx.moveTo(lookX - 13, -134);
+      ctx.lineTo(lookX - 4, -134);
+      ctx.moveTo(lookX + 7, -134);
+      ctx.lineTo(lookX + 16, -134);
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.arc(lookX - 8, -134, 4.2, 0, Math.PI * 2);
+      ctx.arc(lookX + 11, -134, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      // Eye catchlights
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(lookX - 7, -136, 1.5, 0, Math.PI * 2);
+      ctx.arc(lookX + 12, -136, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Smile (gentle o-mouth when completely bare before chest)
+    ctx.strokeStyle = '#363230';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    if (game.heldItems.length === 0 && !game.chest.opened) {
+      ctx.arc(lookX + 2, -120, 3.6, 0, Math.PI * 2);
+    } else {
+      ctx.arc(lookX + 2, -124, 8, 0.15 * Math.PI, 0.85 * Math.PI);
+    }
+    ctx.stroke();
+
+    // 7. SPEED FEATHER PLUME & BIG GOLDEN CROWN ON HEAD
+    if (hasItem('feather')) {
+      ctx.save();
+      ctx.translate(-24, -168);
+      ctx.rotate(-0.45);
+      drawItemIcon('feather', 0, 0, 25, false);
+      ctx.restore();
+    }
+    if (hasItem('crown')) {
+      drawItemIcon('crown', 0, -172, 27, false);
+    }
+
+    // 8. BIG STAR SHIELD (left arm) & BIG GLEAMING SWORD (right hand) & SUN LANTERN
+    if (hasItem('shield')) {
+      ctx.save();
+      ctx.translate(-32, -64 - Math.sin(h.walkCycle) * 4);
+      drawItemIcon('shield', 0, 0, 30, false);
+      ctx.restore();
+    }
+
+    if (hasItem('lantern') && !game.chest.opened) {
+      const lBob = Math.sin(game.time * 3.3) * 5;
+      // Glowing sun halo forward
+      const lg = ctx.createRadialGradient(74, -134 + lBob, 4, 74, -134 + lBob, 58);
+      lg.addColorStop(0, 'rgba(255, 232, 120, 0.65)');
+      lg.addColorStop(1, 'rgba(255, 232, 120, 0)');
+      ctx.fillStyle = lg;
+      ctx.beginPath();
+      ctx.arc(74, -134 + lBob, 58, 0, Math.PI * 2);
+      ctx.fill();
+      drawItemIcon('lantern', 74, -134 + lBob, 26, false);
+    }
+
+    if (hasItem('sword')) {
+      ctx.save();
+      ctx.translate(42, -76 + Math.sin(h.walkCycle) * 5);
+      ctx.rotate(0.42);
+      drawItemIcon('sword', 0, 0, 35, false);
+      ctx.restore();
+    }
+
+    ctx.restore();
+
+    // Floating musical notes
+    for (const n of game.musicNotes) {
+      const nx = n.x - game.cameraX;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, n.life);
+      ctx.fillStyle = pureColor(n.hue, 92, 58);
+      ctx.beginPath();
+      ctx.arc(nx, n.y, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = pureColor(n.hue, 92, 58);
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(nx + 5, n.y);
+      ctx.lineTo(nx + 5, n.y - 16);
+      ctx.lineTo(nx + 14, n.y - 12);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Finale Celebration Halo: All 12 Big Items Orbit Around the Restored Hero!
+    if (game.chest.opened && game.chest.returnedItems.length > 0) {
+      for (const id of game.chest.returnedItems) {
+        const idx = ITEM_DEFS.findIndex(d => d.id === id);
+        const ang = game.time * 1.35 + (idx / 12) * Math.PI * 2;
+        const ox = screenX + Math.cos(ang) * 155;
+        const oy = (groundY - 95) + Math.sin(ang) * 78;
+        ctx.fillStyle = pureColor(ITEM_DEFS[idx].hue, 92, 68, 0.30);
+        ctx.beginPath();
+        ctx.arc(ox, oy, 34, 0, Math.PI * 2);
+        ctx.fill();
+        drawItemIcon(id, ox, oy, 26, true);
+      }
+    }
+  }
+
+  // =========================================================================
+  // FIX 3: GRAND ARCHWAY GATES + STONE PEDESTAL STANDS + GLOWING RINGS
+  // =========================================================================
+  function drawGate(gate) {
+    const sx = gate.x - game.cameraX;
+    if (sx < -280 || sx > VW + 280) return;
+
+    const groundY = VH * 0.76;
+    ctx.save();
+
+    // --- PART A: STONE ALTAR TERRACE & 2 PEDESTAL STANDS BESIDE THE GATE ---
+    const p0 = getPedestalPos(gate, 0);
+    const p1 = getPedestalPos(gate, 1);
+    const p0x = p0.px - game.cameraX;
+    const p1x = p1.px - game.cameraX;
+    const py = p0.py;
+
+    // Wide stone terrace mat uniting the 2 pedestals right beside the gate
+    ctx.fillStyle = wColor(210, 12, 74);
+    ctx.strokeStyle = 'rgba(60, 56, 52, 0.55)';
+    ctx.lineWidth = 3;
+    rrPath(p0x - 42, py - 8, (p1x - p0x) + 84, 24, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    for (let slot = 0; slot < 2; slot++) {
+      const px = slot === 0 ? p0x : p1x;
+      const placed = game.placedItems.find(p => p.gateIdx === gate.idx && p.slotIdx === slot);
+      const isNextTarget = (game.activeGateIdx === gate.idx) && !placed &&
+        (slot === gate.placedIds.length + game.flyingItems.filter(f => f.gateIdx === gate.idx && f.mode === 'toPedestal').length);
+
+      // Sculpted Stone Pedestal Stand (置き場の台)
+      ctx.fillStyle = wColor(210, 14, 64);
+      ctx.strokeStyle = 'rgba(52, 48, 44, 0.72)';
+      ctx.lineWidth = 2.8;
+      // Base foot
+      rrPath(px - 28, py - 10, 56, 14, 5);
+      ctx.fill();
+      ctx.stroke();
+      // Column shaft
+      rrPath(px - 18, py - 30, 36, 22, 3);
+      ctx.fill();
+      ctx.stroke();
+      // Cushion Tabletop
+      ctx.fillStyle = placed ? pureColor(placed.def.hue, 75, 78) : wColor(42, 45, 82);
+      rrPath(px - 30, py - 38, 60, 11, 5);
+      ctx.fill();
+      ctx.stroke();
+
+      const ringY = py - 68;
+
+      if (placed) {
+        // PERMANENT BIG PLACED ITEM ON PEDESTAL + CHEERING GOLDEN LIGHT PILLAR!
+        const cheerPulse = 1 + Math.sin(game.time * 4.0 + slot) * 0.08 + placed.pulse * 0.35;
+
+        // Warm cheering ray beaming rightward toward the hero!
+        const rayGrad = ctx.createLinearGradient(px, ringY, px + 145, ringY - 16);
+        rayGrad.addColorStop(0, pureColor(placed.def.hue, 95, 68, 0.38));
+        rayGrad.addColorStop(1, pureColor(placed.def.hue, 95, 68, 0));
+        ctx.fillStyle = rayGrad;
+        ctx.beginPath();
+        ctx.moveTo(px, ringY - 22);
+        ctx.lineTo(px + 145, ringY - 38);
+        ctx.lineTo(px + 145, ringY + 12);
+        ctx.lineTo(px, ringY + 22);
+        ctx.closePath();
+        ctx.fill();
+
+        // Glowing Ring behind the placed item
+        ctx.fillStyle = pureColor(placed.def.hue, 95, 72, 0.32);
+        ctx.strokeStyle = pureColor(placed.def.hue, 95, 62, 0.95);
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(px, ringY, 30 * cheerPulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        const bob = Math.sin(game.time * 3.0 + slot) * 4;
+        drawItemIcon(placed.id, px, ringY + bob, 27, true);
+      } else {
+        // EMPTY PEDESTAL WITH BRIGHT PULSING MAGIC RING (光る輪)
+        const pulse = 1 + Math.sin(game.time * 5.0 + slot * 1.6) * 0.11;
+        const alpha = (game.activeGateIdx === gate.idx) ? 0.95 : 0.55;
+
+        // Outer soft aura
+        const rg = ctx.createRadialGradient(px, ringY, 6, px, ringY, 38 * pulse);
+        rg.addColorStop(0, pureColor(48, 98, 72, 0.35 * alpha));
+        rg.addColorStop(1, pureColor(48, 98, 72, 0));
+        ctx.fillStyle = rg;
+        ctx.beginPath();
+        ctx.arc(px, ringY, 38 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Crisp double glowing ring
+        ctx.strokeStyle = pureColor(48, 98, 62, alpha);
+        ctx.lineWidth = isNextTarget ? 5 : 3.5;
+        ctx.beginPath();
+        ctx.arc(px, ringY, 27 * pulse, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 5]);
+        ctx.beginPath();
+        ctx.arc(px, ringY, 20 * pulse, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Bouncing downward arrow pointing straight onto the pedestal table!
+        if (isNextTarget) {
+          const arrowBob = Math.sin(game.time * 6.5) * 5;
+          ctx.fillStyle = pureColor(46, 98, 58);
+          ctx.strokeStyle = 'rgba(42,34,28,0.8)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(px, ringY + 11 + arrowBob);
+          ctx.lineTo(px - 10, ringY - 3 + arrowBob);
+          ctx.lineTo(px + 10, ringY - 3 + arrowBob);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+    }
+
+    // --- PART B: GRAND ARCHWAY GATE WITH ROOF, DOUBLE DOORS & LOCK GEMS ---
+    ctx.translate(sx, groundY);
+    const gateW = 112; // Wide clear archway spanning across the path!
+    const gateH = 228;
+    const outline = 'rgba(42, 34, 28, 0.85)';
+
+    // Back/Left Pillar
+    ctx.fillStyle = wColor(28, 42, 38);
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 3.5;
+    rrPath(-gateW * 0.5 - 14, -gateH, 28, gateH + 10, 7);
+    ctx.fill();
+    ctx.stroke();
+    // Stone pillar base
+    ctx.fillStyle = wColor(210, 14, 60);
+    rrPath(-gateW * 0.5 - 18, -14, 36, 26, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    // DOUBLE WOODEN GATE DOORS ACROSS THE ROAD (Swing open smoothly when 2 items placed!)
+    const swing = gate.openAnim; // 0 = closed blocking road, 1 = swung wide open
+    const doorLeafW = (gateW * 0.5 - 2) * (1 - swing * 0.82);
+    if (doorLeafW > 4) {
+      ctx.fillStyle = wColor(26, 52, 46);
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 3;
+      // Left door leaf
+      rrPath(-gateW * 0.5 + 10, -gateH + 42, doorLeafW, gateH - 22, 5);
+      ctx.fill();
+      ctx.stroke();
+      // Right door leaf
+      rrPath(gateW * 0.5 - 10 - doorLeafW, -gateH + 42, doorLeafW, gateH - 12, 5);
+      ctx.fill();
+      ctx.stroke();
+
+      // Golden iron bands & center lock medallion when closed
+      if (swing < 0.35) {
+        ctx.fillStyle = pureColor(gate.colorHue, 86, 58);
+        ctx.beginPath();
+        ctx.arc(0, -gateH * 0.42, 18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        // keyhole / star seal
+        drawStarShape(0, -gateH * 0.42, 5, 10, 4.5, '#fffbe6');
+      }
+    }
+
+    // Front/Right Pillar
+    ctx.fillStyle = wColor(28, 46, 42);
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 3.5;
+    rrPath(gateW * 0.5 - 14, -gateH + 8, 28, gateH + 26, 7);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = wColor(210, 14, 64);
+    rrPath(gateW * 0.5 - 18, 8, 36, 28, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    // Grand Curved Arch Lintel & Storybook Pitched Roof Overhead
+    ctx.fillStyle = wColor(26, 48, 34);
+    rrPath(-gateW * 0.5 - 30, -gateH - 12, gateW + 60, 26, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    // Sweeping Colored Roof Tile Canopy (shows the color band guarded by this gate!)
+    ctx.fillStyle = gate.opened ? wColor(gate.colorHue, 78, 54) : pureColor(gate.colorHue, 84, 56);
+    ctx.beginPath();
+    ctx.moveTo(-gateW * 0.5 - 42, -gateH - 8);
+    ctx.quadraticCurveTo(0, -gateH - 64, gateW * 0.5 + 42, -gateH - 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // 2 Large Gem Lock Sockets on the Gate Arch Roof (lights up 1/2 -> 2/2!)
+    for (let s = 0; s < 2; s++) {
+      const gx = -18 + s * 36;
+      const gy = -gateH - 22;
+      const lit = gate.placedIds.length > s;
+      ctx.fillStyle = lit ? pureColor(48, 98, 62) : 'rgba(30, 32, 34, 0.65)';
+      ctx.strokeStyle = '#fff9e2';
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.arc(gx, gy, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function drawGateChoiceBubbles() {
+    if (game.activeGateIdx === -1 || game.gateBubbles.length === 0) return;
+    const gate = game.gates[game.activeGateIdx];
+    const nextSlot = Math.min(1, gate.placedIds.length + game.flyingItems.filter(f => f.gateIdx === gate.idx && f.mode === 'toPedestal').length);
+    const ped = getPedestalPos(gate, nextSlot);
+    const targetX = ped.px - game.cameraX;
+    const targetY = ped.py - 68;
+
+    for (let i = 0; i < game.gateBubbles.length; i++) {
+      const b = game.gateBubbles[i];
+      const bx = b.worldX - game.cameraX;
+      const by = b.worldY + Math.sin(game.time * 3.4 + b.phase) * 7;
+      const pulse = b.featured ? (1 + Math.sin(game.time * 5.2) * 0.07) : 1;
+
+      // Glowing animated guide arc from featured item bubble straight into the Pedestal's Glowing Ring!
+      if (i === 0) {
+        ctx.save();
+        ctx.strokeStyle = pureColor(48, 98, 62, 0.85);
+        ctx.lineWidth = 4.5;
+        ctx.setLineDash([9, 8]);
+        ctx.lineDashOffset = -game.time * 48;
+        ctx.beginPath();
+        ctx.moveTo(bx, by + 38);
+        ctx.quadraticCurveTo((bx + targetX) * 0.5 - 20, (by + targetY) * 0.5 + 20, targetX, targetY - 22);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.scale(pulse, pulse);
+
+      // Bright luminous choice bubble
+      ctx.fillStyle = 'rgba(255, 253, 244, 0.96)';
+      ctx.strokeStyle = b.featured ? pureColor(46, 98, 56) : pureColor(b.def.hue, 78, 60);
+      ctx.lineWidth = b.featured ? 6 : 3.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, b.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      drawItemIcon(b.id, 0, 0, 30, true);
+      ctx.restore();
+
+      // Animated tapping hand cue on featured bubble
+      if (i === 0) {
+        const tapPress = Math.sin(game.time * 5.8) * 6;
+        drawHandHint(bx + 22, by + 28 + tapPress, 0.88);
+      }
+    }
+  }
+
+  // =========================================================================
+  // FIX 2: SLIM, BRIGHT TOP COLLECTION & PROGRESS RIBBONS WITH LARGE ICONS
+  // =========================================================================
+  function drawHUD() {
+    ctx.save();
+
+    // --- LEFT SLIM BRIGHT RIBBON: 12 PLACED ITEMS COLLECTION (Large Icons Pop Out!) ---
+    const leftX = 14;
+    const ribbonY = 14;
+    const ribbonH = 34; // Slim & airy!
+    const slotStep = 46;
+    const leftW = 12 * slotStep + 20;
+
+    // Warm sunlit cream-glass ribbon
+    ctx.fillStyle = 'rgba(255, 251, 236, 0.90)';
+    ctx.strokeStyle = 'rgba(235, 182, 68, 0.92)';
+    ctx.lineWidth = 2.5;
+    rrPath(leftX, ribbonY, leftW, ribbonH, 17);
+    ctx.fill();
+    ctx.stroke();
+
+    // Subtle 6-gate pair dividers on the bright ribbon
+    for (let g = 1; g < 6; g++) {
+      const dx = leftX + 10 + g * 2 * slotStep;
+      ctx.strokeStyle = 'rgba(215, 175, 95, 0.35)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(dx, ribbonY + 6);
+      ctx.lineTo(dx, ribbonY + ribbonH - 6);
+      ctx.stroke();
+    }
+
+    for (let i = 0; i < 12; i++) {
+      const cx = leftX + 10 + slotStep * 0.5 + i * slotStep;
+      const cy = ribbonY + ribbonH * 0.5;
+      const placed = game.placedItems[i];
+      if (placed) {
+        // BIG colorful collectible badge popping out of the slim bright ribbon!
+        const popScale = 1 + (placed.hudPop || 0) * 0.35;
+        ctx.save();
+        ctx.translate(cx, cy + 2);
+        ctx.scale(popScale, popScale);
+        ctx.fillStyle = '#fffdf5';
+        ctx.strokeStyle = pureColor(placed.def.hue, 88, 56);
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, 21, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        drawItemIcon(placed.id, 0, 0, 18, true);
+        ctx.restore();
+      } else {
+        // Light warm golden ring dot so empty slots look bright & clean
+        const gateBandIdx = Math.floor(i / 2);
+        ctx.fillStyle = pureColor(GATE_COLOR_HUES[gateBandIdx], 75, 76, 0.35);
+        ctx.strokeStyle = pureColor(GATE_COLOR_HUES[gateBandIdx], 70, 58, 0.55);
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // --- RIGHT SLIM BRIGHT RIBBON: FOOTPRINTS, STARS & 6-COLOR GATE TRAIL ---
+    const rightX = leftX + leftW + 12;
+    const rightW = Math.max(180, VW - rightX - 14);
+
+    ctx.fillStyle = 'rgba(255, 251, 236, 0.90)';
+    ctx.strokeStyle = 'rgba(235, 182, 68, 0.92)';
+    ctx.lineWidth = 2.5;
+    rrPath(rightX, ribbonY, rightW, ribbonH, 17);
+    ctx.fill();
+    ctx.stroke();
+
+    const trackX1 = rightX + 24;
+    const trackX2 = rightX + rightW - 28;
+    const trackY = ribbonY + ribbonH * 0.5;
+    const progress = Math.max(0, Math.min(1, (game.hero.x - START_X) / (CHEST_X - START_X)));
+
+    // Warm base path line
+    ctx.strokeStyle = 'rgba(210, 180, 120, 0.45)';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(trackX1, trackY);
+    ctx.lineTo(trackX2, trackY);
+    ctx.stroke();
+
+    // Bright Golden Filled Progress Trail
+    if (progress > 0.005) {
+      ctx.strokeStyle = pureColor(45, 96, 56);
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(trackX1, trackY);
+      ctx.lineTo(trackX1 + progress * (trackX2 - trackX1), trackY);
+      ctx.stroke();
+    }
+
+    // Accumulated Footprints & Stars along the bright ribbon
+    const totalSteps = 12;
+    for (let d = 0; d <= totalSteps; d++) {
+      const ratio = d / totalSteps;
+      if (ratio <= progress + 0.01) {
+        const fx = trackX1 + ratio * (trackX2 - trackX1);
+        const fy = trackY + (d % 2 === 0 ? -4.5 : 4.5);
+        ctx.fillStyle = pureColor(28, 82, 46);
+        ctx.beginPath();
+        ctx.ellipse(fx, fy, 4, 2.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 6 Mini Colored Gate Arches along the trail
+    GATE_XS.forEach((gx, gi) => {
+      const gr = (gx - START_X) / (CHEST_X - START_X);
+      const px = trackX1 + gr * (trackX2 - trackX1);
+      const passed = game.gates[gi].opened;
+      ctx.strokeStyle = passed ? pureColor(45, 96, 50) : pureColor(GATE_COLOR_HUES[gi], 82, 54);
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(px, trackY + 4, 7, Math.PI, 0);
+      ctx.stroke();
+      if (passed) {
+        drawStarShape(px, trackY - 8, 5, 6.5, 3, pureColor(48, 98, 56), 'rgba(60,45,20,0.5)', 1);
+      }
+    });
+
+    // Mini Treasure Chest at right end
+    ctx.fillStyle = pureColor(30, 76, 44);
+    ctx.strokeStyle = 'rgba(42,34,28,0.8)';
+    ctx.lineWidth = 1.8;
+    rrPath(trackX2 - 8, trackY - 8, 17, 15, 3);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = pureColor(48, 98, 58);
+    ctx.fillRect(trackX2 - 2, trackY - 3, 5, 5);
+
+    // Moving Hero Marker (scales slightly with hero!)
+    const hx = trackX1 + progress * (trackX2 - trackX1);
+    ctx.fillStyle = pureColor(206, 82, 56);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(hx, trackY, 6 + 4 * game.hero.scale, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Replay Button after Finale
+    if (game.chest.finaleDone) {
+      const rx = VW - 88;
+      const ry = VH - 84;
+      const pulse = 1 + Math.sin(game.time * 4.2) * 0.06;
+      ctx.save();
+      ctx.translate(rx, ry);
+      ctx.scale(pulse, pulse);
+      ctx.fillStyle = pureColor(142, 72, 46);
+      ctx.strokeStyle = '#fff9e6';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 44, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 5.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(0, 0, 18, 0.3, Math.PI * 1.8);
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(15, -18);
+      ctx.lineTo(26, -5);
+      ctx.lineTo(9, -5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  // Left-Edge Cheering Beacons for items on pedestals behind the camera!
+  function drawOffscreenBehindCheers() {
+    const offscreenPlaced = game.placedItems.filter(p => p.pedX < game.cameraX - 15);
+    if (offscreenPlaced.length === 0 || game.chest.opened) return;
+
+    const groundY = VH * 0.76;
+    ctx.save();
+
+    // Warm golden-rainbow cheering aura glowing from the left edge of the screen
+    const auraW = Math.min(130, 45 + offscreenPlaced.length * 8);
+    const grad = ctx.createLinearGradient(0, 0, auraW, 0);
+    grad.addColorStop(0, 'rgba(255, 232, 145, 0.34)');
+    grad.addColorStop(1, 'rgba(255, 232, 145, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 70, auraW, VH - 70);
+
+    // Little glowing item beacons stacked softly on the left margin cheering forward!
+    offscreenPlaced.forEach((p, idx) => {
+      const col = Math.floor(idx / 6);
+      const row = idx % 6;
+      const bx = 24 + col * 34;
+      const by = groundY - 190 + row * 36 + Math.sin(game.time * 3.2 + idx) * 3;
+      const pulse = 1 + p.pulse * 0.35;
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.scale(pulse, pulse);
+      ctx.fillStyle = pureColor(p.def.hue, 95, 72, 0.45);
+      ctx.beginPath();
+      ctx.arc(0, 0, 16, 0, Math.PI * 2);
+      ctx.fill();
+      drawItemIcon(p.id, 0, 0, 13, true);
+      ctx.restore();
+    });
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // FOREST TREES (48), FLOWERS & STONES (44), ANIMALS (10), AND CHEST
+  // =========================================================================
+  function drawTree(tr) {
+    const sx = tr.x - game.cameraX;
+    if (sx < -220 || sx > VW + 220) return;
+
+    const groundY = VH * 0.76 + tr.yOffset;
+    const sway = Math.sin(game.time * tr.swaySpeed + tr.swayPhase) * (6 + tr.layer * 3);
+    const alpha = tr.layer === 0 ? 0.62 : (tr.layer === 1 ? 0.88 : 0.96);
+
+    ctx.save();
+    ctx.translate(sx, groundY);
+
+    // Trunk (Orange/Warm brown band)
+    ctx.fillStyle = wColor(28, 42, tr.layer === 0 ? 38 : 29, alpha);
+    ctx.beginPath();
+    ctx.moveTo(-tr.width * 0.11, 0);
+    ctx.quadraticCurveTo(-tr.width * 0.05 + sway * 0.3, -tr.height * 0.5, sway * 0.6 - 6, -tr.height * 0.72);
+    ctx.lineTo(sway * 0.6 + 6, -tr.height * 0.72);
+    ctx.quadraticCurveTo(tr.width * 0.05 + sway * 0.3, -tr.height * 0.5, tr.width * 0.11, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    // Canopy (Green band — bleaches snowy pale white when Gate 4 is passed!)
+    const crownLit = tr.layer === 0 ? 46 : (tr.layer === 1 ? 39 : 34);
+    ctx.fillStyle = wColor(tr.hue, 58, crownLit, alpha);
+    const cx = sway * 0.8;
+    const cy = -tr.height * 0.72;
+
+    if (tr.kind === 1) {
+      for (let t = 0; t < 3; t++) {
+        const ty = -tr.height * (0.35 + t * 0.22);
+        const tw = tr.width * (0.52 - t * 0.11);
+        ctx.beginPath();
+        ctx.moveTo(sway * (0.4 + t * 0.3), ty - tr.height * 0.34);
+        ctx.lineTo(tw + sway * 0.4, ty + 14);
+        ctx.lineTo(-tw + sway * 0.4, ty + 14);
+        ctx.closePath();
+        ctx.fill();
+      }
+    } else {
+      const r = tr.width * 0.43;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.arc(cx - r * 0.65, cy + r * 0.28, r * 0.76, 0, Math.PI * 2);
+      ctx.arc(cx + r * 0.65, cy + r * 0.28, r * 0.76, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Colorful Fruits / Blossoms on trees (Red, Orange, Yellow, Purple — bleach 1-by-1 per gate!)
+    if (tr.hasFruit && tr.layer >= 1) {
+      ctx.fillStyle = wColor(tr.fruitHue, 88, 58, alpha);
+      const offsets = [[-22, -8], [18, -14], [4, 10]];
+      for (const [ox, oy] of offsets) {
+        ctx.beginPath();
+        ctx.arc(cx + ox, cy + oy, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function drawFlowerOrStone(fs) {
+    const sx = fs.x - game.cameraX;
+    if (sx < -60 || sx > VW + 60) return;
+
+    const groundY = VH * 0.76;
+    const pathHW = getPathHalfWidth(fs.x);
+    const y = groundY + fs.side * (pathHW + 20 * fs.offsetRatio);
+
+    ctx.save();
+    ctx.translate(sx, y);
+
+    if (!fs.isFlower) {
+      ctx.fillStyle = wColor(205, 12, 54);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, fs.size, fs.size * 0.65, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = wColor(115, 50, 44, 0.8);
+      ctx.beginPath();
+      ctx.ellipse(-2, -fs.size * 0.24, fs.size * 0.65, fs.size * 0.3, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const nod = Math.sin(game.time * 2.4 + fs.phase) * 4;
+      ctx.strokeStyle = wColor(118, 56, 40);
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(0, 5);
+      ctx.quadraticCurveTo(nod * 0.5, -fs.size * 0.6, nod, -fs.size * 1.25);
+      ctx.stroke();
+
+      ctx.translate(nod, -fs.size * 1.25);
+      ctx.fillStyle = wColor(fs.hue, 88, 62);
+      for (let p = 0; p < 5; p++) {
+        const ang = (p / 5) * Math.PI * 2 + game.time * 0.3;
+        ctx.beginPath();
+        ctx.arc(Math.cos(ang) * (fs.size * 0.42), Math.sin(ang) * (fs.size * 0.42), fs.size * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = wColor(48, 94, 58);
+      ctx.beginPath();
+      ctx.arc(0, 0, fs.size * 0.26, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawAnimal(an) {
+    const sx = an.x - game.cameraX;
+    if (sx < -90 || sx > VW + 90) return;
+
+    const groundY = VH * 0.76;
+    const sy = groundY + an.yOff + an.hopY;
+
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.scale(an.dir * 1.15, 1.15);
+
+    if (an.kind === 'bunny') {
+      ctx.fillStyle = wColor(an.hue, 32, an.light);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 15, 11, 0, 0, Math.PI * 2);
+      ctx.arc(11, -7, 8.5, 0, Math.PI * 2);
+      ctx.arc(-15, -2, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      const earTilt = Math.sin(an.phase) * 0.14;
+      ctx.save();
+      ctx.translate(9, -13);
+      ctx.rotate(-0.2 + earTilt);
+      ctx.beginPath();
+      ctx.ellipse(0, -8, 3.2, 9, 0, 0, Math.PI * 2);
+      ctx.ellipse(4, -7, 3.0, 8, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.fillStyle = '#2c2626';
+      ctx.beginPath();
+      ctx.arc(14, -8, 1.9, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (an.kind === 'bird') {
+      const flap = Math.sin(game.time * 12 + an.phase) * 8;
+      ctx.fillStyle = wColor(an.hue, 80, an.light);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 14, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = wColor(an.hue, 86, an.light - 10);
+      ctx.beginPath();
+      ctx.moveTo(-2, -2);
+      ctx.lineTo(-9, -12 + flap);
+      ctx.lineTo(5, -2);
+      ctx.fill();
+      ctx.fillStyle = wColor(42, 92, 56);
+      ctx.beginPath();
+      ctx.moveTo(13, -2);
+      ctx.lineTo(19, 0);
+      ctx.lineTo(13, 3);
+      ctx.fill();
+      ctx.fillStyle = '#222';
+      ctx.beginPath();
+      ctx.arc(8, -2, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (an.kind === 'squirrel' || an.kind === 'fox') {
+      const sc = an.kind === 'fox' ? 1.25 : 0.95;
+      ctx.scale(sc, sc);
+      ctx.fillStyle = wColor(an.hue, 80, an.light);
+      ctx.beginPath();
+      ctx.ellipse(-15, -8 + Math.sin(an.phase) * 2, 10, 7, -0.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 13, 8.5, 0, 0, Math.PI * 2);
+      ctx.arc(11, -6, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(7, -11);
+      ctx.lineTo(10, -19);
+      ctx.lineTo(14, -11);
+      ctx.fill();
+      ctx.fillStyle = '#222';
+      ctx.beginPath();
+      ctx.arc(14, -7, 1.7, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (an.kind === 'deer') {
+      const graze = Math.sin(game.time * 1.1 + an.phase) > 0.4 ? 10 : 0;
+      ctx.fillStyle = wColor(an.hue, 64, an.light);
+      ctx.fillRect(-13, 4, 4, 16);
+      ctx.fillRect(9, 4, 4, 16);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 20, 11, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.save();
+      ctx.translate(15, -5 + graze * 0.6);
+      ctx.rotate(graze * 0.04);
+      ctx.beginPath();
+      ctx.ellipse(4, -8, 9, 6.5, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#242020';
+      ctx.beginPath();
+      ctx.arc(8, -9, 1.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (an.kind === 'butterfly') {
+      const wing = Math.abs(Math.sin(game.time * 11 + an.phase));
+      ctx.fillStyle = wColor(an.hue, 92, an.light);
+      ctx.beginPath();
+      ctx.ellipse(-4, -4, 9 * wing + 2, 11, -0.3, 0, Math.PI * 2);
+      ctx.ellipse(4, -3, 8 * wing + 2, 10, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (an.kind === 'owl') {
+      ctx.fillStyle = wColor(an.hue, 52, an.light);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 14, 17, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = wColor(45, 75, 86);
+      ctx.beginPath();
+      ctx.arc(-5, -5, 5, 0, Math.PI * 2);
+      ctx.arc(5, -5, 5, 0, Math.PI * 2);
+      ctx.fill();
+      if (Math.sin(game.time * 1.7) > -0.85) {
+        ctx.fillStyle = '#222';
+        ctx.beginPath();
+        ctx.arc(-5, -5, 2.2, 0, Math.PI * 2);
+        ctx.arc(5, -5, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (an.kind === 'hedgehog') {
+      ctx.fillStyle = wColor(26, 46, 36);
+      ctx.beginPath();
+      ctx.arc(-2, 0, 13, Math.PI, 0);
+      ctx.fill();
+      ctx.fillStyle = wColor(32, 54, 70);
+      ctx.beginPath();
+      ctx.ellipse(4, -1, 11, 7, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#222';
+      ctx.beginPath();
+      ctx.arc(10, -3, 1.7, 0, Math.PI * 2);
+      ctx.arc(15, -1, 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (an.happyTimer > 0) {
+      ctx.fillStyle = pureColor(348, 90, 62);
+      ctx.beginPath();
+      ctx.arc(0, -28, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawTreasureChest() {
+    const sx = CHEST_X - game.cameraX;
+    if (sx < -180 || sx > VW + 180) return;
+    const groundY = VH * 0.76;
+
+    ctx.save();
+    ctx.translate(sx, groundY);
+
+    const glowR = game.chest.opened ? 250 : (115 + Math.sin(game.time * 2.6) * 14);
+    const grad = ctx.createRadialGradient(0, -44, 8, 0, -44, glowR);
+    grad.addColorStop(0, pureColor(48, 98, 70, game.chest.opened ? 0.68 : 0.42));
+    grad.addColorStop(1, 'rgba(255, 225, 130, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, -44, glowR, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (!game.chest.opened && game.hero.x >= CHEST_X - 200) {
+      ctx.rotate(Math.sin(game.time * 9) * 0.045);
+    }
+
+    // Large Ornate Golden-Trimmed Treasure Chest
+    ctx.fillStyle = pureColor(28, 72, 40);
+    ctx.strokeStyle = pureColor(46, 96, 56);
+    ctx.lineWidth = 6;
+    rrPath(-54, -56, 108, 60, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    if (!game.chest.opened) {
+      ctx.fillStyle = pureColor(30, 76, 46);
+      rrPath(-58, -90, 116, 36, [22, 22, 5, 5]);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = pureColor(48, 98, 58);
+      rrPath(-11, -64, 22, 22, 6);
+      ctx.fill();
+    } else {
+      const beamGrad = ctx.createLinearGradient(0, -56, 0, -270);
+      beamGrad.addColorStop(0, 'rgba(255, 242, 165, 0.9)');
+      beamGrad.addColorStop(1, 'rgba(255, 180, 220, 0)');
+      ctx.fillStyle = beamGrad;
+      ctx.beginPath();
+      ctx.moveTo(-44, -56);
+      ctx.lineTo(-110, -270);
+      ctx.lineTo(110, -270);
+      ctx.lineTo(44, -56);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.save();
+      ctx.translate(-54, -56);
+      ctx.rotate(-1.15 * game.chest.openProgress);
+      ctx.fillStyle = pureColor(30, 76, 46);
+      rrPath(0, -34, 108, 34, [20, 20, 4, 4]);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+
+    if (!game.chest.opened && game.hero.x >= CHEST_X - 185) {
+      const bounce = Math.sin(game.time * 5.5) * 7;
+      drawHandHint(sx + 16, groundY - 82 + bounce, 0.95);
+    }
+  }
+
+  function drawHandHint(x, y, scale = 1) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.strokeStyle = 'rgba(40, 42, 40, 0.72)';
+    ctx.lineWidth = 2.8;
+    rrPath(-6, -19, 12, 25, 6);
+    ctx.fill();
+    ctx.stroke();
+    rrPath(-12, -4, 29, 25, 11);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawSkyConstellations() {
+    if (game.placedItems.length === 0) return;
+    ctx.save();
+    if (game.placedItems.length >= 2) {
+      ctx.strokeStyle = 'rgba(255, 238, 170, 0.35)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      game.placedItems.forEach((p, idx) => {
+        const sx = p.starRatioX * VW;
+        const sy = p.starY + Math.sin(game.time * 1.4 + idx) * 4;
+        if (idx === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      });
+      ctx.stroke();
+    }
+
+    game.placedItems.forEach((p, idx) => {
+      const sx = p.starRatioX * VW;
+      const sy = p.starY + Math.sin(game.time * 1.4 + idx) * 4;
+      const twinkle = 1 + Math.sin(game.time * 4.2 + idx * 1.7) * 0.22;
+      ctx.fillStyle = pureColor(p.def.hue, 95, 72, 0.32);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 18 * twinkle, 0, Math.PI * 2);
+      ctx.fill();
+      drawStarShape(sx, sy, 5, 10 * twinkle, 4.5 * twinkle, pureColor(50, 98, 66));
+    });
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // FULL SCENE RENDER
+  // =========================================================================
+  function render() {
+    ctx.save();
+    ctx.setTransform(viewScale * dpr, 0, 0, viewScale * dpr, 0, 0);
+
+    const groundY = VH * 0.76;
+
+    // 1. Sky Gradient (Blue Band 4 — turns misty paper-white when Gate 5 is passed!)
+    const sunShift = Math.sin(game.time * 0.2) * 5;
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, groundY);
+    skyGrad.addColorStop(0, wColor(204, 68, 52 + sunShift * 0.4));
+    skyGrad.addColorStop(1, wColor(192, 58, 76 + sunShift * 0.4));
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, VW, groundY + 2);
+
+    // Subtle 6-Color Rainbow Arc in Distant Sky (loses 1 stripe per gate passed!)
+    ctx.save();
+    for (let b = 0; b < 6; b++) {
+      const life = game.colorBands[b];
+      if (life > 0.02) {
+        ctx.strokeStyle = pureColor(GATE_COLOR_HUES[b], 85 * life, 66, 0.24 * life);
+        ctx.lineWidth = 10;
+        ctx.beginPath();
+        ctx.arc(VW * 0.52, groundY + 90, 390 - b * 11, Math.PI * 1.12, Math.PI * 1.88);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+
+    // Shifting Golden Sunbeams (Yellow Band 2 — bleach at Gate 3!)
+    for (let b = 0; b < 4; b++) {
+      const bx = ((b * 330 + Math.sin(game.time * 0.25 + b) * 80 - game.cameraX * 0.2) % (VW + 300) + (VW + 300)) % (VW + 300) - 150;
+      ctx.fillStyle = wColor(50, 90, 82, 0.11 * (1 - game.darkness * 0.4));
+      ctx.beginPath();
+      ctx.moveTo(bx, 0);
+      ctx.lineTo(bx + 80, 0);
+      ctx.lineTo(bx + 215, groundY);
+      ctx.lineTo(bx + 85, groundY);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    drawSkyConstellations();
+
+    // Distant Purple-Lavender Mountains (Purple Band 5 — last color before total white at Gate 6!)
+    ctx.fillStyle = wColor(276, 36, 66);
+    ctx.beginPath();
+    ctx.moveTo(0, groundY);
+    for (let x = 0; x <= VW + 60; x += 60) {
+      const wx = x + game.cameraX * 0.22;
+      const hy = groundY - 115 - Math.sin(wx * 0.0035) * 38 - Math.cos(wx * 0.007) * 20;
+      ctx.lineTo(x, hy);
+    }
+    ctx.lineTo(VW, groundY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Mid Green Rolling Hills (Green Band 3 — bleach at Gate 4!)
+    ctx.fillStyle = wColor(124, 44, 56);
+    ctx.beginPath();
+    ctx.moveTo(0, groundY);
+    for (let x = 0; x <= VW + 60; x += 60) {
+      const wx = x + game.cameraX * 0.36;
+      const hy = groundY - 64 - Math.sin(wx * 0.005) * 26 - Math.cos(wx * 0.01) * 14;
+      ctx.lineTo(x, hy);
+    }
+    ctx.lineTo(VW, groundY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Far & Mid Layer Forest Trees
+    for (const tr of game.trees) {
+      if (tr.layer <= 1) drawTree(tr);
+    }
+
+    // 2. Grass Floor (Green Band 3)
+    const grassGrad = ctx.createLinearGradient(0, groundY - 20, 0, VH);
+    grassGrad.addColorStop(0, wColor(110, 52, 46));
+    grassGrad.addColorStop(1, wColor(116, 48, 34));
+    ctx.fillStyle = grassGrad;
+    ctx.fillRect(0, groundY - 12, VW, VH - groundY + 16);
+
+    // 3. Narrowing Warm Path (Orange/Amber Band 1 — bleaches at Gate 2!)
+    ctx.fillStyle = wColor(34, 54, 68);
+    ctx.beginPath();
+    const stepX = 28;
+    for (let sx = -20; sx <= VW + 40; sx += stepX) {
+      const wx = game.cameraX + sx;
+      const hw = getPathHalfWidth(wx);
+      if (sx === -20) ctx.moveTo(sx, groundY - hw * 0.52);
+      else ctx.lineTo(sx, groundY - hw * 0.52);
+    }
+    for (let sx = VW + 40; sx >= -20; sx -= stepX) {
+      const wx = game.cameraX + sx;
+      const hw = getPathHalfWidth(wx);
+      ctx.lineTo(sx, groundY + hw * 0.85);
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    // Accumulated Footprints on Path
+    for (const fp of game.footprints) {
+      const fx = fp.x - game.cameraX;
+      if (fx < -24 || fx > VW + 24) continue;
+      ctx.fillStyle = fp.booted ? wColor(28, 48, 46, 0.45) : 'rgba(255, 246, 195, 0.72)';
+      ctx.beginPath();
+      ctx.ellipse(fx, fp.y, 7.5 * fp.scale, 4.2 * fp.scale, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Upper-side Flowers, Stones & Animals
+    for (const fs of game.flowersStones) {
+      if (fs.side < 0) drawFlowerOrStone(fs);
+    }
+    for (const an of game.animals) {
+      if (an.yOff < 0) drawAnimal(an);
+    }
+
+    // 4. Grand Archway Gates & Pedestals
+    for (const g of game.gates) {
+      drawGate(g);
+    }
+
+    // 5. Final Golden Treasure Chest
+    drawTreasureChest();
+
+    // 6. Cheering Light Wisps Flying In From Placed Items Behind!
+    for (const w of game.cheerWisps) {
+      const wx = w.x - game.cameraX;
+      // Glowing comet tail behind cheering wisp
+      const tailGrad = ctx.createLinearGradient(wx - 70, w.y, wx, w.y);
+      tailGrad.addColorStop(0, pureColor(w.hue, 98, 70, 0));
+      tailGrad.addColorStop(1, pureColor(w.hue, 98, 70, 0.65));
+      ctx.strokeStyle = tailGrad;
+      ctx.lineWidth = 10;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(wx - 70, w.y);
+      ctx.lineTo(wx, w.y);
+      ctx.stroke();
+
+      const grad = ctx.createRadialGradient(wx, w.y, 3, wx, w.y, 28);
+      grad.addColorStop(0, pureColor(w.hue, 98, 76, 0.95));
+      grad.addColorStop(1, pureColor(w.hue, 98, 65, 0));
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(wx, w.y, 28, 0, Math.PI * 2);
+      ctx.fill();
+      drawItemIcon(w.id, wx, w.y, 14, true);
+    }
+
+    // 7. Drag Guiding Ribbon & BIG HERO
+    if (game.started && game.drag.active && !game.chest.opened) {
+      const hx = game.hero.x - game.cameraX;
+      const hy = groundY - 68 * game.hero.scale;
+      ctx.save();
+      ctx.strokeStyle = pureColor(46, 98, 62, 0.78);
+      ctx.lineWidth = 5;
+      ctx.setLineDash([10, 8]);
+      ctx.lineDashOffset = -game.time * 52;
+      ctx.beginPath();
+      ctx.moveTo(hx, hy);
+      ctx.lineTo(game.drag.currX, game.drag.currY);
+      ctx.stroke();
+      ctx.fillStyle = pureColor(48, 98, 68, 0.5);
+      ctx.beginPath();
+      ctx.arc(game.drag.currX, game.drag.currY, 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    drawHero();
+
+    // Lower-side Flowers, Stones, Foreground Animals & Foreground Trees
+    for (const fs of game.flowersStones) {
+      if (fs.side > 0) drawFlowerOrStone(fs);
+    }
+    for (const an of game.animals) {
+      if (an.yOff >= 0) drawAnimal(an);
+    }
+    for (const tr of game.trees) {
+      if (tr.layer === 2) drawTree(tr);
+    }
+
+    // Flying Items in Transit
+    for (const f of game.flyingItems) {
+      const ease = 1 - Math.pow(1 - Math.min(1, f.t), 3);
+      const wx = f.startX + (f.targetX - f.startX) * ease;
+      const wy = f.startY + (f.targetY - f.startY) * ease - Math.sin(Math.min(1, f.t) * Math.PI) * 125;
+      const sx = wx - game.cameraX;
+      ctx.fillStyle = pureColor(f.def.hue, 96, 68, 0.42);
+      ctx.beginPath();
+      ctx.arc(sx, wy, 34, 0, Math.PI * 2);
+      ctx.fill();
+      drawItemIcon(f.id, sx, wy, 28, true);
+    }
+
+    // Finale Expanding Rainbow Wave
+    if (game.chest.opened && game.chest.colorWaveRadius < VW * 1.8) {
+      ctx.strokeStyle = pureColor((game.time * 200) % 360, 94, 66, 0.48);
+      ctx.lineWidth = 16;
+      ctx.beginPath();
+      ctx.arc(CHEST_X - game.cameraX, groundY - 48, game.chest.colorWaveRadius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Sparkle Particles & Ambient Leaves/Motes
+    for (const p of game.particles) {
+      ctx.fillStyle = pureColor(p.hue, 94, 66, Math.max(0, p.life));
+      ctx.beginPath();
+      ctx.arc(p.x - game.cameraX, p.y, p.size * p.life, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const m of game.ambientMotes) {
+      ctx.save();
+      ctx.translate(m.x, m.y);
+      ctx.rotate(game.time * 1.5 + m.phase);
+      if (m.isLeaf) {
+        ctx.fillStyle = wColor(m.hue, 72, 60, 0.58);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, m.size * 1.3, m.size * 0.65, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = pureColor(50, 96, 78, 0.48);
+        ctx.beginPath();
+        ctx.arc(0, 0, m.size * 0.75, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Soft Dusk Periphery Vignette (keeps hero & path clearly visible)
+    if (game.darkness > 0.04) {
+      const hx = game.hero.x - game.cameraX;
+      const hy = groundY - 75 * game.hero.scale;
+      const vig = ctx.createRadialGradient(hx, hy, 165, hx, hy, VW * 0.80);
+      vig.addColorStop(0, 'rgba(24, 28, 34, 0)');
+      vig.addColorStop(1, `rgba(26, 30, 38, ${(game.darkness * 0.52).toFixed(3)})`);
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, VW, VH);
+    }
+
+    if (game.started) {
+      drawOffscreenBehindCheers();
+      drawGateChoiceBubbles();
+
+      // Visual Drag-Forward Hand Cue when idle
+      const idleSec = game.time - game.lastInputTime;
+      if (
+        !game.drag.active &&
+        game.activeGateIdx === -1 &&
+        !game.chest.opened &&
+        game.hero.x < CHEST_X - 170 &&
+        (game.totalDistance < 35 || idleSec > 3.8)
+      ) {
+        const slide = (game.time * 0.9) % 1;
+        const startHx = (game.hero.x - game.cameraX) + 34;
+        const hx = startHx + slide * 145;
+        const hy = groundY - 40;
+        ctx.strokeStyle = `rgba(255, 245, 180, ${(1 - slide) * 0.82})`;
+        ctx.lineWidth = 5;
+        ctx.setLineDash([8, 8]);
+        ctx.beginPath();
+        ctx.moveTo(startHx, hy);
+        ctx.lineTo(hx, hy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        drawHandHint(hx, hy + 10, 0.94);
+      }
+
+      drawHUD();
+    } else {
+      // Picture-Book Title Overlay (Big Play Button, Zero Reading Required)
+      ctx.fillStyle = 'rgba(18, 26, 20, 0.28)';
+      ctx.fillRect(0, 0, VW, VH);
+
+      ctx.fillStyle = 'rgba(255, 251, 238, 0.94)';
+      ctx.strokeStyle = 'rgba(235, 182, 68, 0.95)';
+      ctx.lineWidth = 4;
+      rrPath(VW * 0.5 - 230, VH * 0.16, 460, 68, 34);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#3b332a';
+      ctx.font = 'bold 27px "Hiragino Maru Gothic ProN", "Rounded Mplus 1c", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('進むほど何もなくなる勇者', VW * 0.5, VH * 0.16 + 34);
+
+      const pulse = 1 + Math.sin(game.time * 4.2) * 0.06;
+      ctx.save();
+      ctx.translate(VW * 0.5, VH * 0.52);
+      ctx.scale(pulse, pulse);
+      ctx.fillStyle = pureColor(44, 96, 56);
+      ctx.strokeStyle = '#fffdf4';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.arc(0, 0, 76, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#fffdf4';
+      ctx.beginPath();
+      ctx.moveTo(-18, -32);
+      ctx.lineTo(36, 0);
+      ctx.lineTo(-18, 32);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // START LOOP
+  // =========================================================================
+  initWorld();
+  let prevTime = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
+    prevTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
