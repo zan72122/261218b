@@ -1,0 +1,3450 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Sandwich Sneak</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #87CEEB;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // iPad Pro 2020 Landscape base coordinate space (1194 x 834 -> 1200 x 840)
+  const BASE_W = 1200;
+  const BASE_H = 840;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const ww = window.innerWidth;
+    const wh = window.innerHeight;
+    canvas.width = Math.floor(ww * dpr);
+    canvas.height = Math.floor(wh * dpr);
+    const sx = ww / BASE_W;
+    const sy = wh / BASE_H;
+    viewScale = Math.min(sx, sy);
+    viewOffsetX = (ww - BASE_W * viewScale) * 0.5;
+    viewOffsetY = (wh - BASE_H * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function screenToWorld(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  // ==================== WEB AUDIO SYNTHESIZER ====================
+  let audioCtx = null;
+  let soundEnabled = true;
+  let lastSlideSoundTime = 0;
+  let lastHeartBeatTime = 0;
+
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+  }
+
+  function playTone(freq, endFreq, duration, type = 'sine', gainVal = 0.14, delay = 0) {
+    if (!soundEnabled || !audioCtx) return;
+    const now = audioCtx.currentTime + delay;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    if (endFreq !== freq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+    }
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(gainVal, now + Math.min(0.02, duration * 0.25));
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  }
+
+  function playSlideFriction(speed) {
+    if (!soundEnabled || !audioCtx) return;
+    const now = audioCtx.currentTime;
+    if (now - lastSlideSoundTime < 0.07) return;
+    lastSlideSoundTime = now;
+
+    const bufferSize = Math.floor(audioCtx.sampleRate * 0.05);
+    const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.sin((i / bufferSize) * Math.PI);
+    }
+    const noise = audioCtx.createBufferSource();
+    noise.buffer = buffer;
+
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 520 + Math.min(speed * 10, 900);
+    filter.Q.value = 2.2;
+
+    const gain = audioCtx.createGain();
+    gain.gain.value = Math.min(0.07, 0.016 + speed * 0.0012);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(audioCtx.destination);
+    noise.start(now);
+  }
+
+  function playDangerHeartbeat() {
+    if (!soundEnabled || !audioCtx) return;
+    const now = audioCtx.currentTime;
+    if (now - lastHeartBeatTime < 0.22) return;
+    lastHeartBeatTime = now;
+    playTone(135, 85, 0.09, 'triangle', 0.16, 0);
+    playTone(155, 95, 0.08, 'triangle', 0.12, 0.09);
+  }
+
+  function sfxPullSuccess(comboIndex) {
+    const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.5];
+    const base = scale[Math.min(comboIndex, scale.length - 1)];
+    playTone(base * 0.75, base * 1.25, 0.14, 'sine', 0.18, 0);
+    playTone(base * 1.25, base * 1.5, 0.13, 'triangle', 0.14, 0.06);
+  }
+
+  function sfxPlateLand() {
+    playTone(380, 560, 0.11, 'sine', 0.14, 0);
+    playTone(580, 480, 0.09, 'sine', 0.09, 0.05);
+  }
+
+  function sfxWarnGlance() {
+    playTone(720, 720, 0.07, 'triangle', 0.09, 0);
+    playTone(880, 880, 0.08, 'triangle', 0.09, 0.09);
+  }
+
+  function sfxDokidoki() {
+    playTone(320, 145, 0.24, 'sawtooth', 0.16, 0);
+    playTone(250, 115, 0.26, 'triangle', 0.17, 0.07);
+  }
+
+  function sfxPenaltyReturn() {
+    playTone(620, 440, 0.16, 'triangle', 0.15, 0);
+    playTone(440, 310, 0.18, 'triangle', 0.15, 0.15);
+    playTone(310, 210, 0.28, 'sine', 0.16, 0.31);
+  }
+
+  function sfxAllClearedQuestion() {
+    playTone(420, 590, 0.22, 'sine', 0.15, 0.05);
+    playTone(480, 700, 0.25, 'sine', 0.15, 0.32);
+  }
+
+  function sfxNewSandwich() {
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((n, idx) => {
+      playTone(n, n * 1.02, 0.2, 'triangle', 0.14, idx * 0.08);
+    });
+  }
+
+  function sfxStageChange() {
+    playTone(440, 554.37, 0.14, 'sine', 0.09, 0);
+    playTone(554.37, 659.25, 0.16, 'sine', 0.09, 0.11);
+  }
+
+  function sfxPigeonCoo() {
+    playTone(420, 360, 0.16, 'sine', 0.09, 0);
+    playTone(390, 330, 0.22, 'sine', 0.08, 0.18);
+  }
+
+  // ==================== COLOR & MATH HELPERS ====================
+  function clamp(v, min, max) {
+    return v < min ? min : v > max ? max : v;
+  }
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+  function lerpRGB(c1, c2, t) {
+    const r = Math.round(lerp(c1[0], c2[0], t));
+    const g = Math.round(lerp(c1[1], c2[1], t));
+    const b = Math.round(lerp(c1[2], c2[2], t));
+    return `rgb(${r},${g},${b})`;
+  }
+  function multiStopColor(stops, t) {
+    const ct = clamp(t, 0, 1);
+    if (ct <= 0.5) {
+      return lerpRGB(stops[0], stops[1], ct * 2);
+    }
+    return lerpRGB(stops[1], stops[2], (ct - 0.5) * 2);
+  }
+
+  function drawRoundedRect(x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  // ==================== 10 VIVID INGREDIENT TYPES ====================
+  // 0:Ham, 1:Tomato, 2:Lettuce, 3:Cheese, 4:Egg, 5:Bacon, 6:Cucumber, 7:Avocado, 8:Salmon, 9:Patty
+  const INGREDIENT_DEFS = [
+    { id: 0, thickness: 14, color: '#FF5C8A', bg: '#FFE0EA', border: '#E91E63' }, // Ham
+    { id: 1, thickness: 16, color: '#E53935', bg: '#FFDFDF', border: '#C62828' }, // Tomato
+    { id: 2, thickness: 15, color: '#43A047', bg: '#E1F7E3', border: '#2E7D32' }, // Lettuce
+    { id: 3, thickness: 13, color: '#FFB300', bg: '#FFF4CE', border: '#EF6C00' }, // Cheese
+    { id: 4, thickness: 17, color: '#FFA000', bg: '#FFF9DB', border: '#F57C00' }, // Fried Egg
+    { id: 5, thickness: 14, color: '#B71C1C', bg: '#FBE0DC', border: '#8E1919' }, // Bacon
+    { id: 6, thickness: 13, color: '#2E7D32', bg: '#E0F4E2', border: '#1B5E20' }, // Cucumber
+    { id: 7, thickness: 15, color: '#7CB342', bg: '#EAF7D5', border: '#558B2F' }, // Avocado
+    { id: 8, thickness: 15, color: '#FF6D3F', bg: '#FFE4DA', border: '#D84315' }, // Salmon
+    { id: 9, thickness: 20, color: '#6D3B1E', bg: '#EFE1D6', border: '#4E260E' }  // Burger Patty
+  ];
+
+  // Side-view ingredient drawing (used in Sandwich, Hidden Plate Mountain, and Flying Items)
+  function drawIngredientShape(typeId, x, y, width, scaleY = 1, seed = 0.5) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(1, scaleY);
+    const hw = width * 0.5;
+
+    switch (typeId) {
+      case 0: { // Ham: rich pink folded slice with dark outline
+        ctx.fillStyle = '#C23B61';
+        ctx.beginPath();
+        ctx.ellipse(0, 2.5, hw + 6, 11.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#FF7597';
+        ctx.beginPath();
+        ctx.moveTo(-hw - 4, 0);
+        for (let i = -hw - 4; i <= hw + 4; i += 16) {
+          ctx.quadraticCurveTo(i + 8, ((i / 16) % 2 === 0 ? -9.5 : -3), Math.min(hw + 4, i + 16), 0);
+        }
+        for (let i = hw + 4; i >= -hw - 4; i -= 16) {
+          ctx.quadraticCurveTo(i - 8, ((i / 16) % 2 === 0 ? 10.5 : 5), Math.max(-hw - 4, i - 16), 0);
+        }
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.strokeStyle = '#FFD0DC';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(-hw * 0.65, -2);
+        ctx.quadraticCurveTo(0, 4.5, hw * 0.65, -2);
+        ctx.stroke();
+        break;
+      }
+      case 1: { // Tomato: two plump vivid red slices
+        for (let s = -1; s <= 1; s += 2) {
+          const cx = s * hw * 0.44;
+          const rw = hw * 0.56;
+          ctx.fillStyle = '#A81C14';
+          ctx.beginPath();
+          ctx.ellipse(cx, 3, rw, 10.5, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#F43628';
+          ctx.beginPath();
+          ctx.ellipse(cx, -1, rw, 9.8, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#C62828';
+          ctx.beginPath();
+          ctx.ellipse(cx - rw * 0.3, -1, rw * 0.25, 4.6, 0, 0, Math.PI * 2);
+          ctx.ellipse(cx + rw * 0.3, -1, rw * 0.25, 4.6, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#FFE066';
+          for (let k = -1; k <= 1; k++) {
+            ctx.beginPath();
+            ctx.arc(cx - rw * 0.3 + k * 5, -1, 1.9, 0, Math.PI * 2);
+            ctx.arc(cx + rw * 0.3 + k * 5, -1, 1.9, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        break;
+      }
+      case 2: { // Lettuce: crisp bright frilly green leaf
+        ctx.fillStyle = '#2E7D32';
+        ctx.beginPath();
+        const lobes = 9;
+        for (let i = 0; i <= lobes; i++) {
+          const t = i / lobes;
+          const px = lerp(-hw - 12, hw + 12, t);
+          const py = Math.sin(i * 2.1 + seed * 4) * 5 + 3;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.quadraticCurveTo(px - (hw / lobes), py + (i % 2 === 0 ? 10 : -9), px, py);
+        }
+        ctx.lineTo(hw, -6);
+        ctx.lineTo(-hw, -6);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = '#62D43B';
+        ctx.beginPath();
+        for (let i = 0; i <= lobes; i++) {
+          const t = i / lobes;
+          const px = lerp(-hw - 10, hw + 10, t);
+          const py = Math.sin(i * 1.9 + seed * 3) * 4 - 1;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.quadraticCurveTo(px - (hw / lobes), py + (i % 2 === 0 ? -9 : 9), px, py);
+        }
+        ctx.quadraticCurveTo(0, 8, -hw - 10, 0);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.strokeStyle = '#C6FF9E';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(-hw * 0.6, -1);
+        ctx.quadraticCurveTo(0, -4, hw * 0.6, -1);
+        ctx.stroke();
+        break;
+      }
+      case 3: { // Cheese: bold cheddar yellow melted corners with holes
+        ctx.fillStyle = '#D68900';
+        ctx.beginPath();
+        ctx.moveTo(-hw - 8, -4);
+        ctx.lineTo(hw + 8, -4);
+        ctx.lineTo(hw + 12, 4);
+        ctx.quadraticCurveTo(hw * 0.45, 16.5, hw * 0.15, 5);
+        ctx.quadraticCurveTo(-hw * 0.35, 15.5, -hw * 0.65, 5);
+        ctx.lineTo(-hw - 11, 4);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = '#FFC61A';
+        ctx.beginPath();
+        ctx.moveTo(-hw - 7, -6);
+        ctx.lineTo(hw + 7, -6);
+        ctx.lineTo(hw + 10, 2);
+        ctx.quadraticCurveTo(hw * 0.45, 13.5, hw * 0.15, 3);
+        ctx.quadraticCurveTo(-hw * 0.35, 12.5, -hw * 0.65, 3);
+        ctx.lineTo(-hw - 10, 2);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = '#CC7A00';
+        ctx.beginPath();
+        ctx.ellipse(-hw * 0.35, 0, 7, 3.5, 0, 0, Math.PI * 2);
+        ctx.ellipse(hw * 0.3, 1, 6, 3.2, 0, 0, Math.PI * 2);
+        ctx.ellipse(hw * 0.02, -2, 4.5, 2.4, 0, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 4: { // Egg: crisp white & vibrant orange-gold yolk dome
+        ctx.fillStyle = '#C9BFA9';
+        ctx.beginPath();
+        ctx.ellipse(0, 3, hw + 5, 9.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, hw + 4, 8.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#FF8F00';
+        ctx.beginPath();
+        ctx.ellipse((seed - 0.5) * 24, -4, hw * 0.36, 9.5, 0, Math.PI, Math.PI * 2);
+        ctx.ellipse((seed - 0.5) * 24, -4, hw * 0.36, 4.5, 0, 0, Math.PI);
+        ctx.fill();
+
+        ctx.fillStyle = '#FFE57F';
+        ctx.beginPath();
+        ctx.ellipse((seed - 0.5) * 24 - 9, -7, 8, 3, -0.2, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 5: { // Bacon: rich smoky red-brown wavy strips
+        ctx.fillStyle = '#731D12';
+        drawBaconWave(hw + 8, 3, 10.5);
+        ctx.fillStyle = '#C43825';
+        drawBaconWave(hw + 8, 0, 9.2);
+        ctx.fillStyle = '#FFE0D1';
+        drawBaconWave(hw + 4, 0, 3.6);
+        break;
+      }
+      case 6: { // Cucumber: 3 vivid emerald-rimmed slices
+        for (let s = -1; s <= 1; s++) {
+          const cx = s * hw * 0.54;
+          const rw = hw * 0.38;
+          ctx.fillStyle = '#1B5E20';
+          ctx.beginPath();
+          ctx.ellipse(cx, 2, rw, 8.8, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#9CCC65';
+          ctx.beginPath();
+          ctx.ellipse(cx, -0.5, rw - 3.8, 6.4, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#DCEDC8';
+          ctx.beginPath();
+          ctx.ellipse(cx, -0.5, rw * 0.45, 3, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+      case 7: { // Avocado: rich green rind & creamy lime slices
+        for (let s = -1.5; s <= 1.5; s += 1) {
+          const cx = s * hw * 0.38;
+          const rw = hw * 0.32;
+          ctx.fillStyle = '#255411';
+          ctx.beginPath();
+          ctx.ellipse(cx, 2, rw, 8.8, 0.12 * s, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#8BC34A';
+          ctx.beginPath();
+          ctx.ellipse(cx, -0.5, rw - 2.6, 7.0, 0.12 * s, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#E6EE9C';
+          ctx.beginPath();
+          ctx.ellipse(cx, -1.2, rw * 0.55, 3.8, 0.12 * s, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+      case 8: { // Salmon: vivid coral-orange fillet with bold white stripes
+        ctx.fillStyle = '#C6411E';
+        ctx.beginPath();
+        ctx.ellipse(0, 2.5, hw + 4, 9.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#FF6E42';
+        ctx.beginPath();
+        ctx.ellipse(0, -0.5, hw + 4, 9.0, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = '#FFE2D6';
+        ctx.lineWidth = 2.4;
+        for (let i = -3; i <= 3; i++) {
+          ctx.beginPath();
+          ctx.moveTo(i * (hw * 0.24) - 8, -5);
+          ctx.lineTo(i * (hw * 0.24) + 8, 4);
+          ctx.stroke();
+        }
+        break;
+      }
+      case 9: { // Burger Patty: thick juicy dark-grilled patty
+        ctx.fillStyle = '#4A210D';
+        drawRoundedRect(-hw - 3, -7, (hw + 3) * 2, 18.5, 9);
+        ctx.fill();
+
+        ctx.fillStyle = '#7E3E1E';
+        drawRoundedRect(-hw - 3, -9, (hw + 3) * 2, 16.5, 8);
+        ctx.fill();
+
+        ctx.strokeStyle = '#3B1808';
+        ctx.lineWidth = 3.2;
+        for (let i = -2; i <= 2; i++) {
+          ctx.beginPath();
+          ctx.moveTo(i * (hw * 0.34) - 6, -6);
+          ctx.lineTo(i * (hw * 0.34) + 5, 4);
+          ctx.stroke();
+        }
+        ctx.fillStyle = 'rgba(255,205,160,0.34)';
+        ctx.beginPath();
+        ctx.ellipse(-hw * 0.3, -4, hw * 0.35, 2.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+    }
+    ctx.restore();
+  }
+
+  // Distinct BOLD Top-Down Picture Icons for the Top Collection Ribbon (Fix #2: Huge, saturated, unmistakable for a 5yo!)
+  function drawCollectionFoodIcon(typeId, x, y, r, isCollected) {
+    ctx.save();
+    ctx.translate(x, y);
+
+    if (!isCollected) {
+      // Uncollected: clean warm silhouette outline so child sees what shapes remain, then pops into vivid color when pulled!
+      ctx.globalAlpha = 0.42;
+    }
+
+    switch (typeId) {
+      case 0: { // Ham: plump pink deli round with fold & sheen
+        ctx.fillStyle = isCollected ? '#FF5C8A' : '#B0BEC5';
+        ctx.strokeStyle = isCollected ? '#AD1457' : '#78909C';
+        ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        if (isCollected) {
+          ctx.strokeStyle = '#FFC1D6';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(-2, -2, r * 0.48, -0.6, 1.8);
+          ctx.stroke();
+        }
+        break;
+      }
+      case 1: { // Tomato: vivid red wheel with seed pockets
+        ctx.fillStyle = isCollected ? '#E53935' : '#B0BEC5';
+        ctx.strokeStyle = isCollected ? '#8E0000' : '#78909C';
+        ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.86, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        if (isCollected) {
+          ctx.fillStyle = '#B71C1C';
+          for (let a = 0; a < 4; a++) {
+            const ang = a * (Math.PI * 0.5) + 0.4;
+            ctx.beginPath();
+            ctx.ellipse(Math.cos(ang) * r * 0.4, Math.sin(ang) * r * 0.4, r * 0.22, r * 0.14, ang, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.fillStyle = '#FFE066';
+          for (let a = 0; a < 4; a++) {
+            const ang = a * (Math.PI * 0.5) + 0.4;
+            ctx.beginPath();
+            ctx.arc(Math.cos(ang) * r * 0.44, Math.sin(ang) * r * 0.44, 2.1, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        break;
+      }
+      case 2: { // Lettuce: fluffy ruffled green leaf
+        ctx.fillStyle = isCollected ? '#43A047' : '#B0BEC5';
+        ctx.strokeStyle = isCollected ? '#1B5E20' : '#78909C';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+          const a1 = (i / 8) * Math.PI * 2;
+          const a2 = ((i + 0.5) / 8) * Math.PI * 2;
+          const a3 = ((i + 1) / 8) * Math.PI * 2;
+          const rx = Math.cos(a1) * r * 0.72;
+          const ry = Math.sin(a1) * r * 0.72;
+          if (i === 0) ctx.moveTo(rx, ry);
+          ctx.quadraticCurveTo(Math.cos(a2) * r * 1.04, Math.sin(a2) * r * 1.04, Math.cos(a3) * r * 0.72, Math.sin(a3) * r * 0.72);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        if (isCollected) {
+          ctx.strokeStyle = '#B9F6CA';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.moveTo(0, r * 0.55);
+          ctx.lineTo(0, -r * 0.45);
+          ctx.moveTo(0, 0);
+          ctx.lineTo(-r * 0.35, -r * 0.25);
+          ctx.moveTo(0, 2);
+          ctx.lineTo(r * 0.35, -r * 0.2);
+          ctx.stroke();
+        }
+        break;
+      }
+      case 3: { // Cheese: bold golden square slice with Swiss holes
+        ctx.fillStyle = isCollected ? '#FFC107' : '#B0BEC5';
+        ctx.strokeStyle = isCollected ? '#E65100' : '#78909C';
+        ctx.lineWidth = 2.8;
+        drawRoundedRect(-r * 0.78, -r * 0.74, r * 1.56, r * 1.48, 6);
+        ctx.fill();
+        ctx.stroke();
+        if (isCollected) {
+          ctx.fillStyle = '#E67E00';
+          ctx.beginPath();
+          ctx.arc(-r * 0.3, -r * 0.22, r * 0.2, 0, Math.PI * 2);
+          ctx.arc(r * 0.28, r * 0.24, r * 0.18, 0, Math.PI * 2);
+          ctx.arc(r * 0.24, -r * 0.3, r * 0.12, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+      case 4: { // Fried Egg: white sunny-side egg with bright orange yolk
+        ctx.fillStyle = isCollected ? '#FFFFFF' : '#CFD8DC';
+        ctx.strokeStyle = isCollected ? '#8D6E63' : '#78909C';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.ellipse(-1, 1, r * 0.88, r * 0.76, -0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = isCollected ? '#FF8F00' : '#90A4AE';
+        ctx.beginPath();
+        ctx.arc(1, 0, r * 0.42, 0, Math.PI * 2);
+        ctx.fill();
+        if (isCollected) {
+          ctx.fillStyle = '#FFF59D';
+          ctx.beginPath();
+          ctx.arc(-3, -3, r * 0.14, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+      case 5: { // Bacon: two sizzling wavy crimson strips
+        ctx.save();
+        ctx.rotate(-0.35);
+        for (const offY of [-r * 0.32, r * 0.32]) {
+          ctx.fillStyle = isCollected ? '#C62828' : '#B0BEC5';
+          ctx.strokeStyle = isCollected ? '#6D1010' : '#78909C';
+          ctx.lineWidth = 2.2;
+          drawRoundedRect(-r * 0.84, offY - r * 0.22, r * 1.68, r * 0.44, 4);
+          ctx.fill();
+          ctx.stroke();
+          if (isCollected) {
+            ctx.fillStyle = '#FFCDD2';
+            ctx.fillRect(-r * 0.68, offY - 2, r * 1.36, 4);
+          }
+        }
+        ctx.restore();
+        break;
+      }
+      case 6: { // Cucumber: dark green ring + fresh lime center
+        ctx.fillStyle = isCollected ? '#1B5E20' : '#90A4AE';
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.84, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = isCollected ? '#AED581' : '#CFD8DC';
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.62, 0, Math.PI * 2);
+        ctx.fill();
+        if (isCollected) {
+          ctx.fillStyle = '#E8F5E9';
+          for (let a = 0; a < 6; a++) {
+            const ang = (a / 6) * Math.PI * 2;
+            ctx.beginPath();
+            ctx.arc(Math.cos(ang) * r * 0.28, Math.sin(ang) * r * 0.28, 2.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        break;
+      }
+      case 7: { // Avocado: cute pear-shaped half with brown pit
+        ctx.fillStyle = isCollected ? '#33691E' : '#90A4AE';
+        ctx.beginPath();
+        ctx.ellipse(0, 2, r * 0.74, r * 0.88, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = isCollected ? '#9CCC65' : '#CFD8DC';
+        ctx.beginPath();
+        ctx.ellipse(0, 2, r * 0.56, r * 0.7, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = isCollected ? '#6D4C41' : '#78909C';
+        ctx.beginPath();
+        ctx.arc(0, 5, r * 0.3, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 8: { // Salmon: bright coral-orange fillet slice with white marbling
+        ctx.save();
+        ctx.rotate(-0.25);
+        ctx.fillStyle = isCollected ? '#FF6E40' : '#B0BEC5';
+        ctx.strokeStyle = isCollected ? '#BF360C' : '#78909C';
+        ctx.lineWidth = 2.6;
+        drawRoundedRect(-r * 0.84, -r * 0.52, r * 1.68, r * 1.04, 8);
+        ctx.fill();
+        ctx.stroke();
+        if (isCollected) {
+          ctx.strokeStyle = '#FFF3E0';
+          ctx.lineWidth = 2.4;
+          for (let k = -1; k <= 1; k++) {
+            ctx.beginPath();
+            ctx.moveTo(k * r * 0.42 - 4, -r * 0.4);
+            ctx.lineTo(k * r * 0.42 + 4, r * 0.4);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+        break;
+      }
+      case 9: { // Burger Patty: dark savory meat round with grill lines
+        ctx.fillStyle = isCollected ? '#793B1E' : '#B0BEC5';
+        ctx.strokeStyle = isCollected ? '#3E1908' : '#78909C';
+        ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.84, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        if (isCollected) {
+          ctx.strokeStyle = '#3E1908';
+          ctx.lineWidth = 3;
+          for (let k = -1; k <= 1; k++) {
+            ctx.beginPath();
+            ctx.moveTo(-r * 0.48, k * r * 0.34);
+            ctx.lineTo(r * 0.48, k * r * 0.34);
+            ctx.stroke();
+          }
+        }
+        break;
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawBaconWave(hw, yOff, halfThick) {
+    ctx.beginPath();
+    const segs = 6;
+    for (let i = 0; i <= segs; i++) {
+      const x = lerp(-hw, hw, i / segs);
+      const y = yOff - halfThick + Math.sin(i * 1.6) * 3.5;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    for (let i = segs; i >= 0; i--) {
+      const x = lerp(-hw, hw, i / segs);
+      const y = yOff + halfThick + Math.sin(i * 1.6) * 3.5;
+      ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // ==================== WORLD & GAME STATE ====================
+  let globalTime = 0;
+  let dayCycleProgress = 0; // 0 = Noon, 1 = Sunset evening
+
+  // Collection & Piles (Accumulations)
+  const collectedCounts = new Array(10).fill(0);
+  const collectedFlash = new Array(10).fill(0);
+  const platePile = []; // items stacked prominently on kid's open plate right beside the bench!
+  let dokidokiCount = 0; // 0..3 completed hearts
+  let dangerCharge = 0;  // 0..1 progressive red fill on the NEXT heart when moving while watched! (Fix #4)
+  let dokidokiPulse = 0;
+  let invulnTimer = 0;
+
+  // Sandwich coordinates (shifted cleanly on bench so right side has open room for the big Stolen Pile Plate!)
+  const SANDWICH_X = 528;
+  const SANDWICH_BASE_Y = 690;
+  const SANDWICH_WIDTH = 224;
+
+  // Prominent Open Plate Table right next to the bench (Fix #3: Completely unobstructed, zero bushes covering it!)
+  const PLATE_STAGE_X = 955;
+  const PLATE_STAGE_Y = 716;
+
+  let sandwichIngredients = [];
+  let pulledThisSandwich = 0;
+  let breadWobble = 0;
+  let breadTilt = 0;
+  let breadBounceY = 0;
+  let breadBounceVy = 0;
+  let sandwichTransition = null;
+
+  // Dragging state
+  let activePointerId = null;
+  let draggedItem = null;
+  let dragStartWorldX = 0;
+  let dragStartWorldY = 0;
+  let dragStartOffsetX = 0;
+  let lastPointerWorldX = 0;
+  let lastPointerWorldY = 0;
+  let idleHintTimer = 0;
+  let hasPulledEver = false;
+
+  // Flying animations & effects
+  const flyingItems = [];
+  const particles = [];
+  const floatingAlerts = [];
+  let hiddenPlateBounce = 0;
+
+  // Adult 4-Stage State Machine
+  // Stage 0: Smartphone (Short safe window), Stage 1: Bird-watching (Medium safe window), Stage 2: Dozing off (Long safe window), Stage 3: Waking & Next Sandwich
+  const adult = {
+    stage: 0,
+    stageTimer: 0,
+    stageDuration: 15,
+    subState: 'safe', // 'safe' | 'warn' | 'watch' | 'confused' | 'penalty' | 'swap'
+    subTimer: 3.4,
+    subDuration: 3.4,
+    isWatching: false,
+    faceTurnX: -24,   // Horizontal 2.5D head rotation (-34 left .. +34 right toward sandwich!)
+    faceTurnY: 12,    // Vertical 2.5D head pitch (-22 up at sky/birds .. +18 down)
+    targetFaceX: -24,
+    targetFaceY: 12,
+    eyeX: -0.8,
+    eyeY: 0.4,
+    targetEyeX: -0.8,
+    targetEyeY: 0.4,
+    eyeOpen: 1,
+    headTilt: 0,
+    headBob: 0,
+    sleepBubble: 0,
+    blinkTimer: 2.2,
+    phoneTapTimer: 0,
+    birdTargetIdx: 0
+  };
+
+  // Park Ambient Entities (15+ park objects, 7 pigeons, 4 passersby)
+  const clouds = [
+    { x: 140, y: 125, scale: 1.0, speed: 12 },
+    { x: 460, y: 102, scale: 0.8, speed: 9 },
+    { x: 820, y: 140, scale: 1.15, speed: 14 },
+    { x: 1090, y: 108, scale: 0.75, speed: 10 }
+  ];
+
+  const fountainDrops = [];
+  for (let i = 0; i < 36; i++) {
+    fountainDrops.push(createFountainDrop(Math.random()));
+  }
+  function createFountainDrop(progress = 0) {
+    const spread = (Math.random() - 0.5) * 56;
+    return {
+      progress,
+      vx: spread,
+      peak: 52 + Math.random() * 28,
+      size: 2.5 + Math.random() * 2.5
+    };
+  }
+
+  const leaves = [];
+  for (let i = 0; i < 14; i++) {
+    leaves.push({
+      x: Math.random() * BASE_W,
+      y: Math.random() * BASE_H,
+      vx: 14 + Math.random() * 18,
+      vy: 18 + Math.random() * 20,
+      phase: Math.random() * Math.PI * 2,
+      size: 5 + Math.random() * 4,
+      fromLeft: i % 2 === 0
+    });
+  }
+
+  const passersby = [
+    { type: 'dogWalker', x: 180, y: 404, dir: 1, speed: 34, stepPhase: 0 },
+    { type: 'parentChild', x: 740, y: 400, dir: -1, speed: 26, stepPhase: 1.5 },
+    { type: 'jogger', x: -80, y: 410, dir: 1, speed: 72, stepPhase: 0.7 },
+    { type: 'elder', x: 1080, y: 407, dir: -1, speed: 19, stepPhase: 2.4 }
+  ];
+
+  const pigeons = [
+    { x: 250, y: 495, dir: 1, state: 'walk', timer: 2.1, speed: 26, peck: 0, hopY: 0, hopVy: 0, color: '#8FA0AD' },
+    { x: 740, y: 525, dir: -1, state: 'peck', timer: 1.6, speed: 24, peck: 0, hopY: 0, hopVy: 0, color: '#7F909E' },
+    { x: 890, y: 498, dir: -1, state: 'walk', timer: 2.8, speed: 28, peck: 0, hopY: 0, hopVy: 0, color: '#99A8B5' },
+    { x: 630, y: 472, dir: 1, state: 'idle', timer: 1.4, speed: 22, peck: 0, hopY: 0, hopVy: 0, color: '#8796A3' },
+    { x: 115, y: 565, dir: 1, state: 'walk', timer: 3.0, speed: 25, peck: 0, hopY: 0, hopVy: 0, color: '#93A3B1' },
+    { x: 565, y: 345, dir: -1, state: 'peck', timer: 2.2, speed: 18, peck: 0, hopY: 0, hopVy: 0, color: '#8293A1', onFountain: true },
+    { x: 1045, y: 530, dir: -1, state: 'walk', timer: 2.5, speed: 27, peck: 0, hopY: 0, hopVy: 0, color: '#8C9CA9' }
+  ];
+
+  // ==================== SANDWICH CREATION ====================
+  function buildNewSandwich() {
+    const count = 6 + Math.floor(Math.random() * 3); // 6 to 8 thick layers
+    pulledThisSandwich = 0;
+    breadWobble = 0;
+    breadTilt = 0;
+    breadBounceY = -36;
+    breadBounceVy = 0;
+
+    const list = [];
+    let lastType = -1;
+    for (let i = 0; i < count; i++) {
+      const candidates = [];
+      for (let t = 0; t < 10; t++) {
+        if (t !== lastType) {
+          const weight = collectedCounts[t] === 0 ? 3 : 1;
+          for (let w = 0; w < weight; w++) candidates.push(t);
+        }
+      }
+      const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+      lastType = chosen;
+      list.push({
+        uid: Math.random().toString(36).slice(2),
+        typeId: chosen,
+        offsetX: (Math.random() - 0.5) * 8,
+        y: SANDWICH_BASE_Y,
+        targetY: SANDWICH_BASE_Y,
+        seed: Math.random(),
+        highlight: 0
+      });
+    }
+    sandwichIngredients = list;
+    layoutSandwichTargets(true);
+  }
+
+  function getChainGapBonus() {
+    // Chain mechanic: Each pulled ingredient opens the bread gap slightly, making subsequent pulls easier
+    return Math.min(pulledThisSandwich * 2.8, 17);
+  }
+
+  function layoutSandwichTargets(instant = false) {
+    const gap = getChainGapBonus();
+    let curY = SANDWICH_BASE_Y - 22;
+    for (let i = 0; i < sandwichIngredients.length; i++) {
+      const item = sandwichIngredients[i];
+      const def = INGREDIENT_DEFS[item.typeId];
+      curY -= def.thickness * 0.5;
+      item.targetY = curY;
+      if (instant) item.y = curY;
+      curY -= (def.thickness * 0.5 + gap);
+    }
+    return curY;
+  }
+
+  buildNewSandwich();
+
+  // ==================== ADULT 4-STAGE HELPERS ====================
+  function setAdultStage(newStage) {
+    const prev = adult.stage;
+    adult.stage = newStage % 4;
+    adult.stageTimer = 0;
+    if (prev !== adult.stage && globalTime > 0.5) {
+      sfxStageChange();
+    }
+    if (adult.stage === 0) {
+      adult.stageDuration = 14; // Stage 1: Smartphone (frequent checks)
+    } else if (adult.stage === 1) {
+      adult.stageDuration = 15; // Stage 2: Bird-watching (longer safe gap)
+      adult.birdTargetIdx = 1;
+    } else if (adult.stage === 2) {
+      adult.stageDuration = 16; // Stage 3: Dozing off (longest safe gap!)
+    } else {
+      adult.stageDuration = 9;  // Stage 4: Waking up & rummaging basket for next sandwich
+    }
+    scheduleSafeDuration();
+  }
+
+  function scheduleSafeDuration() {
+    adult.subState = 'safe';
+    adult.isWatching = false;
+    // Distinct gap lengths clearly escalating across Smartphone -> Bird -> Sleep!
+    if (adult.stage === 0) {
+      adult.subDuration = 2.4 + Math.random() * 0.9; // Short gap (1 green bar)
+    } else if (adult.stage === 1) {
+      adult.subDuration = 4.0 + Math.random() * 1.1; // Medium gap (2 green bars)
+      adult.birdTargetIdx = Math.floor(Math.random() * pigeons.length);
+    } else if (adult.stage === 2) {
+      adult.subDuration = 5.8 + Math.random() * 1.2; // Long gap! (3 green bars)
+    } else {
+      adult.subDuration = 2.0 + Math.random() * 0.8; // Awake & alert
+    }
+    adult.subTimer = adult.subDuration;
+  }
+
+  // ==================== VISIBLE SIDE-PLATE MOUNTAIN POSITIONS (Fix #3) ====================
+  function getStolenPlateSlotPosition(index) {
+    // Prominently placed on the open wooden stool right beside the bench!
+    // Center stack builds a tall mouth-watering tower first, then expands to left/right side dishes when huge!
+    const columns = [
+      { x: PLATE_STAGE_X, y: PLATE_STAGE_Y - 12 },       // Main big center plate
+      { x: PLATE_STAGE_X - 112, y: PLATE_STAGE_Y + 8 },  // Left side plate (unlocks > 16)
+      { x: PLATE_STAGE_X + 112, y: PLATE_STAGE_Y + 8 }   // Right side plate (unlocks > 32)
+    ];
+
+    let colIdx = 0;
+    let localIdx = index;
+    if (index >= 16 && index < 32) {
+      colIdx = 1;
+      localIdx = index - 16;
+    } else if (index >= 32) {
+      colIdx = index % 3;
+      localIdx = 16 + Math.floor((index - 32) / 3);
+    }
+
+    const col = columns[colIdx];
+    return {
+      x: col.x + Math.sin(index * 1.85) * 6,
+      y: col.y - Math.min(localIdx, 28) * 10.5,
+      colIdx
+    };
+  }
+
+  // ==================== PARTICLES & DANGER ACCUMULATION ====================
+  function spawnSparkles(x, y, color, count = 10) {
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + Math.random() * 0.4;
+      const spd = 65 + Math.random() * 115;
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 35,
+        size: 4.5 + Math.random() * 5,
+        color,
+        life: 1,
+        decay: 1.5 + Math.random() * 0.8,
+        type: 'star'
+      });
+    }
+  }
+
+  function spawnSweatBurst(x, y) {
+    for (let i = 0; i < 7; i++) {
+      const ang = -Math.PI * 0.85 + (i / 6) * Math.PI * 0.7;
+      const spd = 95 + Math.random() * 75;
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 45,
+        size: 6.5 + Math.random() * 3,
+        color: '#29B6F6',
+        life: 1,
+        decay: 1.65,
+        type: 'drop'
+      });
+    }
+  }
+
+  function completeOneDokidokiHeart() {
+    if (invulnTimer > 0 || sandwichTransition) return;
+    invulnTimer = 0.75;
+    dangerCharge = 0;
+
+    // Release dragged item so child sees the shock clearly
+    if (draggedItem) {
+      draggedItem = null;
+      activePointerId = null;
+    }
+
+    dokidokiCount = Math.min(3, dokidokiCount + 1);
+    dokidokiPulse = 1.0;
+    breadWobble = 1.0;
+    breadBounceVy = -145;
+    sfxDokidoki();
+    spawnSweatBurst(SANDWICH_X, SANDWICH_BASE_Y - 115);
+
+    // Big floating red heart popup between sandwich and top HUD!
+    floatingAlerts.push({
+      x: SANDWICH_X,
+      y: SANDWICH_BASE_Y - 165,
+      targetX: 118 + (dokidokiCount - 1) * 54,
+      targetY: 50,
+      life: 1.0,
+      kind: 'heartStrike'
+    });
+
+    if (dokidokiCount >= 3) {
+      // Accumulation Penalty! 3 Red Hearts -> Adult turns fully & returns 1 ingredient to the sandwich!
+      adult.subState = 'penalty';
+      adult.subTimer = 2.2;
+      adult.isWatching = true;
+      sandwichTransition = { phase: 'penalty', timer: 2.2, returnedSpawned: false };
+    }
+  }
+
+  function pullOutIngredient(item) {
+    const idx = sandwichIngredients.indexOf(item);
+    if (idx === -1) return;
+
+    const pullX = SANDWICH_X + item.offsetX;
+    const pullY = item.y;
+    sandwichIngredients.splice(idx, 1);
+
+    pulledThisSandwich++;
+    hasPulledEver = true;
+    idleHintTimer = 0;
+
+    // Update collection bar count & pop animation!
+    collectedCounts[item.typeId]++;
+    collectedFlash[item.typeId] = 1.0;
+
+    breadBounceVy = 95;
+    breadWobble *= 0.4;
+
+    sfxPullSuccess(pulledThisSandwich - 1);
+    spawnSparkles(pullX, pullY, INGREDIENT_DEFS[item.typeId].color, 14);
+
+    // Fly high arc directly onto the visible side plate!
+    const destSlot = getStolenPlateSlotPosition(platePile.length);
+    flyingItems.push({
+      typeId: item.typeId,
+      seed: item.seed,
+      startX: pullX,
+      startY: pullY,
+      endX: destSlot.x,
+      endY: destSlot.y,
+      t: 0,
+      duration: 0.48,
+      mode: 'toPlate'
+    });
+
+    // Check if ALL ingredients are pulled!
+    if (sandwichIngredients.length === 0) {
+      adult.subState = 'confused';
+      adult.subTimer = 3.4;
+      adult.isWatching = false;
+      dangerCharge = 0;
+      sandwichTransition = { phase: 'allCleared', timer: 3.4, soundPlayed: false };
+    }
+  }
+
+  // ==================== INPUT HANDLING (TAP & DRAG ONLY) ====================
+  function onPointerDown(e) {
+    e.preventDefault();
+    ensureAudio();
+
+    const pt = screenToWorld(e.clientX, e.clientY);
+
+    // 1. Sound toggle button (Top-left icon: x 14..78, y 14..86)
+    if (pt.x >= 12 && pt.x <= 80 && pt.y >= 12 && pt.y <= 90) {
+      soundEnabled = !soundEnabled;
+      if (soundEnabled) playTone(660, 880, 0.1, 'sine', 0.12);
+      return;
+    }
+
+    // 2. Tap on Visible Side Plate Mountain -> joyful jelly bounce & sparkles!
+    if (pt.x >= PLATE_STAGE_X - 170 && pt.x <= PLATE_STAGE_X + 170 && pt.y >= 420 && pt.y <= 790) {
+      if (platePile.length > 0) {
+        hiddenPlateBounce = 1.0;
+        sfxPlateLand();
+        const topPos = getStolenPlateSlotPosition(platePile.length - 1);
+        spawnSparkles(topPos.x, topPos.y, '#FFD54F', 9);
+      }
+    }
+
+    // 3. Tap on any pigeon -> cute coo & hop!
+    for (let i = 0; i < pigeons.length; i++) {
+      const p = pigeons[i];
+      if (Math.hypot(pt.x - p.x, pt.y - (p.y - 12)) < 36) {
+        p.hopVy = -140;
+        p.state = 'walk';
+        p.timer = 2.0;
+        sfxPigeonCoo();
+        break;
+      }
+    }
+
+    // 4. Grab an ingredient in the sandwich
+    if (activePointerId !== null || sandwichTransition) return;
+
+    let bestItem = null;
+    let bestDistY = 36;
+    for (let i = 0; i < sandwichIngredients.length; i++) {
+      const ing = sandwichIngredients[i];
+      const cx = SANDWICH_X + ing.offsetX;
+      const halfW = SANDWICH_WIDTH * 0.5 + 38;
+      if (Math.abs(pt.x - cx) <= halfW) {
+        const dy = Math.abs(pt.y - ing.y);
+        if (dy < bestDistY) {
+          bestDistY = dy;
+          bestItem = ing;
+        }
+      }
+    }
+
+    if (bestItem) {
+      activePointerId = e.pointerId;
+      draggedItem = bestItem;
+      draggedItem.highlight = 1.0;
+      dragStartWorldX = pt.x;
+      dragStartWorldY = pt.y;
+      dragStartOffsetX = bestItem.offsetX;
+      lastPointerWorldX = pt.x;
+      lastPointerWorldY = pt.y;
+      idleHintTimer = 0;
+    }
+  }
+
+  function onPointerMove(e) {
+    if (e.pointerId !== activePointerId || !draggedItem) return;
+    e.preventDefault();
+
+    if (sandwichTransition) {
+      draggedItem = null;
+      activePointerId = null;
+      return;
+    }
+
+    const pt = screenToWorld(e.clientX, e.clientY);
+    const frameDx = pt.x - lastPointerWorldX;
+    const frameDy = pt.y - lastPointerWorldY;
+    const moveDist = Math.hypot(frameDx, frameDy);
+
+    lastPointerWorldX = pt.x;
+    lastPointerWorldY = pt.y;
+
+    // Fix #4: When Adult is watching and player moves, visibly build up red Danger Charge into the next Dokidoki heart!
+    if (adult.isWatching && moveDist > 1.2) {
+      if (invulnTimer <= 0) {
+        dangerCharge = clamp(dangerCharge + moveDist * 0.042 + 0.08, 0, 1.05);
+        dokidokiPulse = Math.max(dokidokiPulse, 0.65);
+        breadWobble = clamp(breadWobble + moveDist * 0.03, 0, 1.15);
+        playDangerHeartbeat();
+
+        // Allow tiny panicked slip of the ingredient before caught
+        draggedItem.offsetX += frameDx * 0.35;
+
+        if (dangerCharge >= 1.0) {
+          completeOneDokidokiHeart();
+        }
+      }
+      return;
+    }
+
+    const totalDx = pt.x - dragStartWorldX;
+    draggedItem.offsetX = dragStartOffsetX + totalDx;
+
+    // Friction & bread wobble decreases as more ingredients are pulled (Chain bonus!)
+    const chainEase = clamp(1 - pulledThisSandwich * 0.13, 0.32, 1.0);
+    const verticalShake = Math.abs(frameDy) * 0.014 * chainEase;
+    const fastPullShake = Math.max(0, Math.abs(frameDx) - (25 + pulledThisSandwich * 4)) * 0.017 * chainEase;
+    breadWobble = clamp(breadWobble + verticalShake + fastPullShake, 0, 1.25);
+    breadTilt = clamp(draggedItem.offsetX * 0.0007 * chainEase, -0.14, 0.14);
+
+    if (moveDist > 1.8) {
+      playSlideFriction(moveDist);
+    }
+
+    // If yanked wildly up/down, bread slips & adds Dokidoki!
+    if (breadWobble >= 1.18) {
+      completeOneDokidokiHeart();
+      return;
+    }
+
+    // Pull threshold shrinks with every pulled ingredient (Chain effect!)
+    const pullThreshold = Math.max(86, 148 - pulledThisSandwich * 11);
+    if (Math.abs(draggedItem.offsetX) >= pullThreshold) {
+      const pulled = draggedItem;
+      draggedItem = null;
+      activePointerId = null;
+      pullOutIngredient(pulled);
+    }
+  }
+
+  function onPointerUp(e) {
+    if (e.pointerId === activePointerId) {
+      draggedItem = null;
+      activePointerId = null;
+    }
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown, { passive: false });
+  window.addEventListener('pointermove', onPointerMove, { passive: false });
+  window.addEventListener('pointerup', onPointerUp, { passive: false });
+  window.addEventListener('pointercancel', onPointerUp, { passive: false });
+
+  // ==================== UPDATE LOOP ====================
+  function update(dt) {
+    globalTime += dt;
+    dayCycleProgress = 0.5 - 0.5 * Math.cos(globalTime * (Math.PI / 150));
+
+    if (invulnTimer > 0) invulnTimer = Math.max(0, invulnTimer - dt);
+    if (dokidokiPulse > 0) dokidokiPulse = Math.max(0, dokidokiPulse - dt * 2.2);
+    if (hiddenPlateBounce > 0) hiddenPlateBounce = Math.max(0, hiddenPlateBounce - dt * 3.0);
+
+    // Decay partial dangerCharge smoothly if player stops moving in time!
+    if (!adult.isWatching) {
+      dangerCharge = Math.max(0, dangerCharge - dt * 1.6);
+    } else if (!draggedItem) {
+      dangerCharge = Math.max(0, dangerCharge - dt * 0.65);
+    }
+
+    for (let t = 0; t < 10; t++) {
+      if (collectedFlash[t] > 0) {
+        collectedFlash[t] = Math.max(0, collectedFlash[t] - dt * 2.2);
+      }
+    }
+
+    if (!draggedItem && !sandwichTransition) {
+      idleHintTimer += dt;
+    }
+
+    updateAmbientWorld(dt);
+    updateAdultAndTransitions(dt);
+
+    // Update Sandwich spring & layer positions
+    layoutSandwichTargets(false);
+    for (let i = 0; i < sandwichIngredients.length; i++) {
+      const ing = sandwichIngredients[i];
+      ing.y = lerp(ing.y, ing.targetY, Math.min(1, dt * 16));
+      if (ing !== draggedItem) {
+        if (Math.abs(ing.offsetX) < 35) {
+          ing.offsetX = lerp(ing.offsetX, (ing.seed - 0.5) * 8, dt * 3);
+        }
+        ing.highlight = Math.max(0, ing.highlight - dt * 4);
+      } else {
+        ing.highlight = 1;
+      }
+    }
+
+    breadWobble = Math.max(0, breadWobble - dt * 0.75);
+    if (!draggedItem) {
+      breadTilt = lerp(breadTilt, 0, dt * 7);
+    }
+    const springK = 190;
+    const damping = 15;
+    breadBounceVy += (-breadBounceY * springK - breadBounceVy * damping) * dt;
+    breadBounceY += breadBounceVy * dt;
+
+    // Update Flying ingredients
+    for (let i = flyingItems.length - 1; i >= 0; i--) {
+      const f = flyingItems[i];
+      f.t += dt / f.duration;
+      if (f.t >= 1) {
+        if (f.mode === 'toPlate') {
+          platePile.push({ typeId: f.typeId, seed: f.seed });
+          hiddenPlateBounce = 1.0;
+          sfxPlateLand();
+        } else if (f.mode === 'toSandwich') {
+          const insertIdx = Math.floor(sandwichIngredients.length * 0.5);
+          sandwichIngredients.splice(insertIdx, 0, {
+            uid: Math.random().toString(36).slice(2),
+            typeId: f.typeId,
+            offsetX: 0,
+            y: f.endY,
+            targetY: f.endY,
+            seed: f.seed,
+            highlight: 0.8
+          });
+          pulledThisSandwich = Math.max(0, pulledThisSandwich - 1);
+          breadBounceVy = -90;
+        }
+        flyingItems.splice(i, 1);
+      }
+    }
+
+    // Update Particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 240 * dt;
+      p.life -= p.decay * dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+
+    // Update Floating Alerts
+    for (let i = floatingAlerts.length - 1; i >= 0; i--) {
+      floatingAlerts[i].life -= dt * 1.35;
+      if (floatingAlerts[i].life <= 0) floatingAlerts.splice(i, 1);
+    }
+  }
+
+  function updateAmbientWorld(dt) {
+    for (const c of clouds) {
+      c.x += c.speed * dt;
+      if (c.x > BASE_W + 140) c.x = -140;
+    }
+
+    for (let i = 0; i < fountainDrops.length; i++) {
+      const d = fountainDrops[i];
+      d.progress += dt * 1.15;
+      if (d.progress >= 1) {
+        fountainDrops[i] = createFountainDrop(d.progress - 1);
+      }
+    }
+
+    for (const lf of leaves) {
+      lf.phase += dt * 2.5;
+      lf.x += (lf.vx + Math.sin(lf.phase) * 22) * dt;
+      lf.y += lf.vy * dt;
+      if (lf.y > BASE_H + 20 || lf.x > BASE_W + 40) {
+        lf.x = lf.fromLeft ? 40 + Math.random() * 180 : 960 + Math.random() * 180;
+        lf.y = 90 + Math.random() * 150;
+      }
+    }
+
+    for (const p of passersby) {
+      p.x += p.dir * p.speed * dt;
+      p.stepPhase += dt * (p.speed * 0.16);
+      if (p.dir === 1 && p.x > BASE_W + 130) p.dir = -1;
+      else if (p.dir === -1 && p.x < -130) p.dir = 1;
+    }
+
+    for (const pg of pigeons) {
+      pg.timer -= dt;
+      if (pg.hopY < 0 || pg.hopVy !== 0) {
+        pg.hopVy += 480 * dt;
+        pg.hopY += pg.hopVy * dt;
+        if (pg.hopY >= 0) {
+          pg.hopY = 0;
+          pg.hopVy = 0;
+        }
+      }
+
+      if (pg.timer <= 0) {
+        const r = Math.random();
+        if (r < 0.45) {
+          pg.state = 'walk';
+          pg.timer = 1.5 + Math.random() * 2.4;
+          if (Math.random() < 0.4) pg.dir *= -1;
+        } else if (r < 0.8) {
+          pg.state = 'peck';
+          pg.timer = 1.2 + Math.random() * 1.8;
+        } else {
+          pg.state = 'idle';
+          pg.timer = 1.0 + Math.random() * 1.4;
+        }
+      }
+
+      if (pg.state === 'walk') {
+        pg.x += pg.dir * pg.speed * dt;
+        pg.peck = Math.sin(globalTime * 14) * 0.25;
+        const minX = pg.onFountain ? 515 : 70;
+        const maxX = pg.onFountain ? 615 : 1120;
+        if (pg.x < minX) { pg.x = minX; pg.dir = 1; }
+        if (pg.x > maxX) { pg.x = maxX; pg.dir = -1; }
+      } else if (pg.state === 'peck') {
+        pg.peck = Math.max(0, Math.sin(globalTime * 11)) * 0.95;
+      } else {
+        pg.peck = lerp(pg.peck, 0, dt * 8);
+      }
+    }
+  }
+
+  function updateAdultAndTransitions(dt) {
+    adult.blinkTimer -= dt;
+    if (adult.blinkTimer <= 0) {
+      adult.blinkTimer = 2.6 + Math.random() * 2.4;
+    }
+    const isBlink = adult.blinkTimer < 0.11;
+
+    // Special Transition 1: Penalty (3 Red Hearts -> Adult stares wide-eyed & puts 1 ingredient back!)
+    if (sandwichTransition && sandwichTransition.phase === 'penalty') {
+      sandwichTransition.timer -= dt;
+      adult.isWatching = true;
+      adult.targetFaceX = 32;
+      adult.targetFaceY = 14;
+      adult.targetEyeX = 0.92;
+      adult.targetEyeY = 0.68;
+      adult.headTilt = lerp(adult.headTilt, 0.2, dt * 8);
+      adult.sleepBubble = 0;
+
+      if (!sandwichTransition.returnedSpawned && sandwichTransition.timer <= 1.5) {
+        sandwichTransition.returnedSpawned = true;
+        sfxPenaltyReturn();
+
+        let returnType = Math.floor(Math.random() * 10);
+        let returnSeed = Math.random();
+        let startPos = { x: 205, y: 540 };
+
+        if (platePile.length > 0) {
+          const popped = platePile.pop();
+          returnType = popped.typeId;
+          returnSeed = popped.seed;
+          startPos = getStolenPlateSlotPosition(platePile.length);
+        }
+
+        flyingItems.push({
+          typeId: returnType,
+          seed: returnSeed,
+          startX: startPos.x,
+          startY: startPos.y,
+          endX: SANDWICH_X,
+          endY: SANDWICH_BASE_Y - 60,
+          t: 0,
+          duration: 0.65,
+          mode: 'toSandwich'
+        });
+      }
+
+      if (sandwichTransition.timer <= 0) {
+        dokidokiCount = 0;
+        dangerCharge = 0;
+        sandwichTransition = null;
+        scheduleSafeDuration();
+      }
+
+      adult.faceTurnX = lerp(adult.faceTurnX, adult.targetFaceX, dt * 10);
+      adult.faceTurnY = lerp(adult.faceTurnY, adult.targetFaceY, dt * 10);
+      adult.eyeX = lerp(adult.eyeX, adult.targetEyeX, dt * 12);
+      adult.eyeY = lerp(adult.eyeY, adult.targetEyeY, dt * 12);
+      adult.eyeOpen = 1.32;
+      return;
+    }
+
+    // Special Transition 2: All ingredients pulled -> bread only -> confused head tilt -> new sandwich!
+    if (sandwichTransition && sandwichTransition.phase === 'allCleared') {
+      sandwichTransition.timer -= dt;
+      adult.isWatching = false;
+      adult.sleepBubble = 0;
+
+      if (!sandwichTransition.soundPlayed) {
+        sandwichTransition.soundPlayed = true;
+        sfxAllClearedQuestion();
+      }
+
+      if (sandwichTransition.timer > 1.1) {
+        adult.targetFaceX = 28;
+        adult.targetFaceY = 14;
+        adult.targetEyeX = 0.85;
+        adult.targetEyeY = 0.68;
+        adult.headTilt = Math.sin((3.4 - sandwichTransition.timer) * 5.4) * 0.34;
+        adult.headBob = 0;
+      } else {
+        adult.targetFaceX = -32;
+        adult.targetFaceY = 16;
+        adult.targetEyeX = -0.9;
+        adult.targetEyeY = 0.6;
+        adult.headTilt = lerp(adult.headTilt, -0.22, dt * 8);
+      }
+
+      if (sandwichTransition.timer <= 0) {
+        sandwichTransition = null;
+        buildNewSandwich();
+        sfxNewSandwich();
+        spawnSparkles(SANDWICH_X, SANDWICH_BASE_Y - 75, '#FFD54F', 16);
+        setAdultStage((adult.stage + 1) % 4);
+      }
+
+      adult.faceTurnX = lerp(adult.faceTurnX, adult.targetFaceX, dt * 9);
+      adult.faceTurnY = lerp(adult.faceTurnY, adult.targetFaceY, dt * 9);
+      adult.eyeX = lerp(adult.eyeX, adult.targetEyeX, dt * 9);
+      adult.eyeY = lerp(adult.eyeY, adult.targetEyeY, dt * 9);
+      adult.eyeOpen = isBlink ? 0.1 : 1.15;
+      return;
+    }
+
+    // Normal 4-stage progression
+    adult.stageTimer += dt;
+    adult.subTimer -= dt;
+
+    if (adult.stageTimer >= adult.stageDuration && adult.subState === 'safe') {
+      if (adult.stage === 3) {
+        adult.subState = 'swap';
+        sandwichTransition = { phase: 'stageSwap', timer: 1.2, swapped: false };
+        return;
+      } else {
+        setAdultStage(adult.stage + 1);
+      }
+    }
+
+    if (sandwichTransition && sandwichTransition.phase === 'stageSwap') {
+      sandwichTransition.timer -= dt;
+      adult.targetFaceX = -32;
+      adult.targetFaceY = 16;
+      adult.targetEyeX = -0.9;
+      adult.targetEyeY = 0.6;
+      adult.headTilt = lerp(adult.headTilt, -0.24, dt * 6);
+      if (!sandwichTransition.swapped && sandwichTransition.timer <= 0.6) {
+        sandwichTransition.swapped = true;
+        buildNewSandwich();
+        sfxNewSandwich();
+        spawnSparkles(SANDWICH_X, SANDWICH_BASE_Y - 75, '#FFE082', 12);
+      }
+      if (sandwichTransition.timer <= 0) {
+        sandwichTransition = null;
+        setAdultStage(0);
+      }
+      adult.faceTurnX = lerp(adult.faceTurnX, adult.targetFaceX, dt * 8);
+      adult.faceTurnY = lerp(adult.faceTurnY, adult.targetFaceY, dt * 8);
+      adult.eyeX = lerp(adult.eyeX, adult.targetEyeX, dt * 8);
+      adult.eyeY = lerp(adult.eyeY, adult.targetEyeY, dt * 8);
+      adult.eyeOpen = 1;
+      return;
+    }
+
+    // Sub-state transitions: safe -> warn -> watch -> safe
+    if (adult.subTimer <= 0) {
+      if (adult.subState === 'safe') {
+        adult.subState = 'warn';
+        adult.subDuration = 0.95;
+        adult.subTimer = adult.subDuration;
+        adult.isWatching = false;
+        sfxWarnGlance();
+      } else if (adult.subState === 'warn') {
+        adult.subState = 'watch';
+        adult.subDuration = adult.stage === 3 ? 1.55 : 1.35;
+        adult.subTimer = adult.subDuration;
+        adult.isWatching = true;
+      } else {
+        scheduleSafeDuration();
+      }
+    }
+
+    // Fix #1: Unmistakable 2.5D Head Rotation & Wide-Eyed Gaze!
+    if (adult.subState === 'watch') {
+      // Head turns strongly RIGHT & DOWN directly at the sandwich! Eyes open extra wide (1.32x)!
+      adult.targetFaceX = 31;
+      adult.targetFaceY = 14;
+      adult.targetEyeX = 0.92;
+      adult.targetEyeY = 0.68;
+      adult.headTilt = lerp(adult.headTilt, 0.18, dt * 9);
+      adult.headBob = lerp(adult.headBob, 4, dt * 9);
+      adult.sleepBubble = 0;
+      adult.eyeOpen = 1.32;
+    } else if (adult.subState === 'warn') {
+      // Head begins turning toward center/sandwich as clear warning
+      adult.targetFaceX = 10;
+      adult.targetFaceY = 6;
+      adult.targetEyeX = 0.45;
+      adult.targetEyeY = 0.42;
+      adult.headTilt = lerp(adult.headTilt, 0.08, dt * 6);
+      adult.sleepBubble = lerp(adult.sleepBubble, 0, dt * 7);
+      adult.eyeOpen = 1.08;
+    } else {
+      // 'safe' distraction pose: Head and eyes clearly turn AWAY to the distraction target!
+      if (adult.stage === 0) {
+        // Stage 1: Turned strongly LEFT & DOWN staring into Smartphone!
+        adult.phoneTapTimer += dt;
+        adult.targetFaceX = -29;
+        adult.targetFaceY = 11;
+        adult.targetEyeX = -0.95;
+        adult.targetEyeY = 0.52;
+        adult.headTilt = lerp(adult.headTilt, -0.24, dt * 5);
+        adult.headBob = Math.sin(globalTime * 2.2) * 1.8;
+        adult.sleepBubble = 0;
+        adult.eyeOpen = isBlink ? 0.08 : 0.92;
+      } else if (adult.stage === 1) {
+        // Stage 2: Chin lifted UP watching Birds in the park/sky!
+        const bird = pigeons[adult.birdTargetIdx % pigeons.length];
+        const normX = clamp((bird.x - 360) / 380, -0.9, 0.75);
+        adult.targetFaceX = normX * 26;
+        adult.targetFaceY = -18; // Chin lifted clearly up!
+        adult.targetEyeX = normX * 0.95;
+        adult.targetEyeY = -0.82; // Looking up at birds/sky, NOT down at sandwich!
+        adult.headTilt = lerp(adult.headTilt, normX * 0.2, dt * 4);
+        adult.headBob = -4 + Math.sin(globalTime * 1.6) * 2;
+        adult.sleepBubble = 0;
+        adult.eyeOpen = isBlink ? 0.08 : 1.0;
+      } else if (adult.stage === 2) {
+        // Stage 3: Dozing off! Head drooped forward/left, eyes tightly shut, giant sleep bubble!
+        adult.targetFaceX = -12;
+        adult.targetFaceY = 18;
+        adult.targetEyeX = 0;
+        adult.targetEyeY = 0.5;
+        adult.headTilt = lerp(adult.headTilt, -0.18 + Math.sin(globalTime * 1.8) * 0.1, dt * 3);
+        adult.headBob = 11 + Math.sin(globalTime * 1.8) * 6;
+        adult.sleepBubble = 0.62 + Math.sin(globalTime * 2.4) * 0.36;
+        adult.eyeOpen = 0.04;
+      } else {
+        // Stage 4: Turned far LEFT rummaging inside picnic basket!
+        adult.targetFaceX = -33;
+        adult.targetFaceY = 16;
+        adult.targetEyeX = -0.98;
+        adult.targetEyeY = 0.68;
+        adult.headTilt = lerp(adult.headTilt, -0.28, dt * 6);
+        adult.headBob = Math.sin(globalTime * 5) * 3;
+        adult.sleepBubble = 0;
+        adult.eyeOpen = isBlink ? 0.08 : 0.98;
+      }
+    }
+
+    adult.faceTurnX = lerp(adult.faceTurnX, adult.targetFaceX, dt * 8);
+    adult.faceTurnY = lerp(adult.faceTurnY, adult.targetFaceY, dt * 8);
+    adult.eyeX = lerp(adult.eyeX, adult.targetEyeX, dt * 9);
+    adult.eyeY = lerp(adult.eyeY, adult.targetEyeY, dt * 9);
+  }
+
+  // ==================== DRAWING THE WORLD ====================
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    const ww = window.innerWidth;
+    const wh = window.innerHeight;
+
+    drawSkyBackground(0, 0, ww, wh);
+
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    // 1. Sky elements: Sun & Clouds
+    drawSunAndClouds();
+
+    // 2. Distant Park Hills, Clock Tower, Swing Set, Fountain, Stone Path
+    drawDistantPark();
+
+    // 3. Passersby on path (4 characters)
+    drawPassersby();
+
+    // 4. Midground Park Objects: Trees, Birdhouse, Streetlamps, Flowerbed, Bicycle, Trash Can
+    drawMidgroundParkObjects();
+
+    // 5. Pigeons walking & pecking (7 birds)
+    drawPigeons();
+
+    // 6. Park Bench, Picnic Basket & The Adult (with clear 2.5D head turn, sightlines, stage bar & big thought bubble!)
+    drawBenchAndAdult();
+
+    // 7. Gaze Warning / Red Spotlight Beam
+    drawGazeIndicator();
+
+    // 8. Prominent Visible Side-Table & Stolen Ingredient Mountain right beside the bench! (Fix #3)
+    drawVisibleSidePlateMountain();
+
+    // 9. Main Sandwich & Hand Gesture Hint
+    drawSandwichArea();
+
+    // 10. Low decorative corner grass tufts (kept far away from the plate!)
+    drawCornerFoliage();
+
+    // 11. Flying Ingredients, Particles & Visual Alerts
+    drawFlyingItemsAndParticles();
+
+    // 12. Top Picture UI: Sound Icon, Progressive Dokidoki Hearts (3), Vivid Large Collection Ribbon (10 types)
+    drawTopPictureUI();
+
+    ctx.restore();
+  }
+
+  function drawSkyBackground(x, y, w, h) {
+    const skyTop = multiStopColor([[92, 188, 246], [116, 178, 232], [118, 76, 142]], dayCycleProgress);
+    const skyBot = multiStopColor([[194, 238, 255], [255, 224, 178], [255, 142, 83]], dayCycleProgress);
+    const grad = ctx.createLinearGradient(0, y, 0, y + h * 0.58);
+    grad.addColorStop(0, skyTop);
+    grad.addColorStop(1, skyBot);
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y, w, h);
+
+    const grassColor = multiStopColor([[124, 206, 88], [136, 194, 78], [114, 146, 68]], dayCycleProgress);
+    ctx.fillStyle = grassColor;
+    ctx.fillRect(x, y + h * 0.5, w, h * 0.5);
+  }
+
+  function drawSunAndClouds() {
+    const sunX = lerp(990, 1050, dayCycleProgress);
+    const sunY = lerp(145, 280, dayCycleProgress);
+    const sunColor = multiStopColor([[255, 244, 155], [255, 210, 105], [255, 112, 67]], dayCycleProgress);
+
+    ctx.save();
+    const glow = ctx.createRadialGradient(sunX, sunY, 15, sunX, sunY, 95);
+    glow.addColorStop(0, sunColor);
+    glow.addColorStop(1, 'rgba(255,200,120,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, 95, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = sunColor;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, 38, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    const cloudTint = multiStopColor([[255, 255, 255], [255, 245, 230], [255, 198, 165]], dayCycleProgress);
+    ctx.fillStyle = cloudTint;
+    for (const c of clouds) {
+      ctx.save();
+      ctx.translate(c.x, c.y);
+      ctx.scale(c.scale, c.scale);
+      ctx.beginPath();
+      ctx.arc(0, 0, 26, 0, Math.PI * 2);
+      ctx.arc(24, -8, 30, 0, Math.PI * 2);
+      ctx.arc(54, 0, 24, 0, Math.PI * 2);
+      ctx.arc(26, 10, 24, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawDistantPark() {
+    const hillBack = multiStopColor([[138, 214, 104], [148, 198, 86], [126, 145, 76]], dayCycleProgress);
+    ctx.fillStyle = hillBack;
+    ctx.beginPath();
+    ctx.moveTo(-60, 410);
+    ctx.quadraticCurveTo(300, 320, 650, 380);
+    ctx.quadraticCurveTo(960, 315, 1260, 395);
+    ctx.lineTo(1260, 500);
+    ctx.lineTo(-60, 500);
+    ctx.closePath();
+    ctx.fill();
+
+    // Park Clock Tower
+    ctx.save();
+    ctx.translate(805, 255);
+    ctx.fillStyle = '#8D7B68';
+    drawRoundedRect(-16, 0, 32, 118, 4);
+    ctx.fill();
+    ctx.fillStyle = '#6C584C';
+    ctx.beginPath();
+    ctx.moveTo(-24, 4);
+    ctx.lineTo(0, -28);
+    ctx.lineTo(24, 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#FFFDF5';
+    ctx.strokeStyle = '#5D4037';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 20, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    const minAng = globalTime * 0.3 - Math.PI * 0.5;
+    const hrAng = dayCycleProgress * 2.2 + 0.4;
+    ctx.strokeStyle = '#3E2723';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, 20);
+    ctx.lineTo(Math.cos(minAng) * 10, 20 + Math.sin(minAng) * 10);
+    ctx.moveTo(0, 20);
+    ctx.lineTo(Math.cos(hrAng) * 7, 20 + Math.sin(hrAng) * 7);
+    ctx.stroke();
+    ctx.restore();
+
+    // Distant Swing Set
+    ctx.save();
+    ctx.translate(975, 318);
+    ctx.strokeStyle = '#D85A3A';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(-42, 65);
+    ctx.lineTo(-26, 0);
+    ctx.lineTo(26, 0);
+    ctx.lineTo(42, 65);
+    ctx.stroke();
+    for (let s = -1; s <= 1; s += 2) {
+      const swingOffset = Math.sin(globalTime * 2.3 + s) * 9;
+      ctx.strokeStyle = '#78909C';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(s * 12, 2);
+      ctx.lineTo(s * 12 + swingOffset, 48);
+      ctx.stroke();
+      ctx.fillStyle = '#FFB300';
+      ctx.fillRect(s * 12 + swingOffset - 7, 48, 14, 4);
+    }
+    ctx.restore();
+
+    // Stone Fountain with animated water spray
+    ctx.save();
+    ctx.translate(575, 355);
+    ctx.fillStyle = '#B0BEC5';
+    ctx.beginPath();
+    ctx.ellipse(0, 22, 74, 18, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#4FC3F7';
+    ctx.beginPath();
+    ctx.ellipse(0, 19, 64, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#CFD8DC';
+    ctx.fillRect(-10, -14, 20, 34);
+    ctx.beginPath();
+    ctx.ellipse(0, -14, 34, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(225, 248, 255, 0.88)';
+    for (const d of fountainDrops) {
+      const t = d.progress;
+      const dx = d.vx * t;
+      const dy = -18 - Math.sin(t * Math.PI) * d.peak + t * t * 34;
+      ctx.beginPath();
+      ctx.arc(dx, dy, d.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Cobblestone Walking Path
+    const pathColor = multiStopColor([[228, 214, 190], [222, 198, 168], [194, 158, 134]], dayCycleProgress);
+    ctx.fillStyle = pathColor;
+    ctx.fillRect(-50, 396, BASE_W + 100, 44);
+    ctx.fillStyle = 'rgba(140,120,95,0.22)';
+    for (let px = 10; px < BASE_W; px += 58) {
+      ctx.beginPath();
+      ctx.ellipse(px, 412 + (px % 3) * 7, 16, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Main Lawn
+    const lawnColor = multiStopColor([[118, 202, 82], [130, 188, 72], [108, 138, 62]], dayCycleProgress);
+    ctx.fillStyle = lawnColor;
+    ctx.fillRect(-50, 440, BASE_W + 100, 430);
+  }
+
+  function drawPassersby() {
+    for (const p of passersby) {
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.scale(p.dir, 1);
+      const legSwing = Math.sin(p.stepPhase) * 7;
+
+      if (p.type === 'dogWalker') {
+        drawMiniPerson(0, 0, '#EC407A', '#3949AB', '#5D4037', legSwing);
+        ctx.strokeStyle = '#8D6E63';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(8, -14);
+        ctx.quadraticCurveTo(22, -6, 34, -8);
+        ctx.stroke();
+        ctx.fillStyle = '#E69A45';
+        drawRoundedRect(28, -12, 20, 10, 5);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(48, -13, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#E69A45';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(31, -2); ctx.lineTo(31 - legSwing * 0.4, 4);
+        ctx.moveTo(44, -2); ctx.lineTo(44 + legSwing * 0.4, 4);
+        ctx.stroke();
+      } else if (p.type === 'parentChild') {
+        drawMiniPerson(-12, 0, '#26A69A', '#455A64', '#4E342E', legSwing);
+        ctx.save();
+        ctx.translate(14, 7);
+        ctx.scale(0.72, 0.72);
+        drawMiniPerson(0, 0, '#FFCA28', '#5C6BC0', '#3E2723', -legSwing);
+        ctx.restore();
+        const bx = 22 + Math.sin(globalTime * 3) * 3;
+        const by = -42 + Math.cos(globalTime * 2.4) * 2;
+        ctx.strokeStyle = '#CFD8DC';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(18, -10);
+        ctx.lineTo(bx, by + 10);
+        ctx.stroke();
+        ctx.fillStyle = '#EF5350';
+        ctx.beginPath();
+        ctx.ellipse(bx, by, 9, 11, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.type === 'jogger') {
+        drawMiniPerson(0, 0, '#29B6F6', '#263238', '#212121', legSwing * 1.4);
+      } else {
+        drawMiniPerson(0, 0, '#8D6E63', '#546E7A', '#ECEFF1', legSwing * 0.6);
+        ctx.fillStyle = '#558B2F';
+        ctx.fillRect(-8, -42, 16, 5);
+        ctx.strokeStyle = '#5D4037';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(10, -14);
+        ctx.lineTo(13, 4);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawMiniPerson(x, y, shirtCol, pantsCol, hairCol, legSwing) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.strokeStyle = pantsCol;
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-2, -10); ctx.lineTo(-2 - legSwing, 4);
+    ctx.moveTo(2, -10);  ctx.lineTo(2 + legSwing, 4);
+    ctx.stroke();
+
+    ctx.fillStyle = shirtCol;
+    drawRoundedRect(-7, -26, 14, 17, 5);
+    ctx.fill();
+
+    ctx.fillStyle = '#FFCCBC';
+    ctx.beginPath();
+    ctx.arc(0, -33, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = hairCol;
+    ctx.beginPath();
+    ctx.arc(0, -35, 7, Math.PI, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawMidgroundParkObjects() {
+    const sway = Math.sin(globalTime * 1.8) * 6;
+
+    drawParkTree(85, 455, 1.06, sway, false);
+    drawParkTree(1125, 450, 1.04, -sway * 0.9, true);
+
+    drawStreetLamp(244, 442);
+    drawStreetLamp(885, 442);
+
+    // Park Trash Bin
+    ctx.save();
+    ctx.translate(725, 458);
+    ctx.fillStyle = '#388E3C';
+    drawRoundedRect(-16, -24, 32, 38, 6);
+    ctx.fill();
+    ctx.fillStyle = '#2E7D32';
+    ctx.beginPath();
+    ctx.arc(0, -24, 16, Math.PI, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#1B5E20';
+    drawRoundedRect(-9, -27, 18, 7, 3);
+    ctx.fill();
+    ctx.restore();
+
+    // Brick Flowerbed with swaying Tulips
+    ctx.save();
+    ctx.translate(970, 472);
+    ctx.fillStyle = '#A15C48';
+    drawRoundedRect(-74, 0, 148, 18, 5);
+    ctx.fill();
+    const flowerCols = ['#FF5252', '#FFD740', '#FF80AB', '#FF6E40', '#FFD740', '#FF5252', '#FF80AB'];
+    for (let i = 0; i < 7; i++) {
+      const fx = -56 + i * 18.5;
+      const fSway = Math.sin(globalTime * 2.5 + i) * 3;
+      ctx.strokeStyle = '#43A047';
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.moveTo(fx, 0);
+      ctx.quadraticCurveTo(fx + fSway * 0.5, -12, fx + fSway, -21);
+      ctx.stroke();
+
+      ctx.fillStyle = flowerCols[i];
+      ctx.beginPath();
+      ctx.arc(fx + fSway, -23, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Parked Red Bicycle
+    drawBicycle(130, 502);
+
+    // Floating tree leaves
+    ctx.fillStyle = dayCycleProgress > 0.55 ? '#FFB74D' : '#81C784';
+    for (const lf of leaves) {
+      ctx.save();
+      ctx.translate(lf.x, lf.y);
+      ctx.rotate(lf.phase);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, lf.size, lf.size * 0.55, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawParkTree(x, baseY, scale, sway, withBirdhouse) {
+    ctx.save();
+    ctx.translate(x, baseY);
+    ctx.scale(scale, scale);
+
+    ctx.fillStyle = '#795548';
+    ctx.beginPath();
+    ctx.moveTo(-24, 0);
+    ctx.quadraticCurveTo(-16, -90, -18, -195);
+    ctx.lineTo(18, -195);
+    ctx.quadraticCurveTo(16, -90, 26, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    if (withBirdhouse) {
+      ctx.save();
+      ctx.translate(-34, -145);
+      ctx.fillStyle = '#FFE082';
+      ctx.fillRect(-14, -12, 28, 26);
+      ctx.fillStyle = '#D84315';
+      ctx.beginPath();
+      ctx.moveTo(-19, -12);
+      ctx.lineTo(0, -28);
+      ctx.lineTo(19, -12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#4E342E';
+      ctx.beginPath();
+      ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    const leafDark = multiStopColor([[56, 142, 60], [76, 138, 52], [72, 98, 46]], dayCycleProgress);
+    const leafLight = multiStopColor([[102, 187, 106], [128, 182, 76], [128, 132, 58]], dayCycleProgress);
+
+    ctx.fillStyle = leafDark;
+    ctx.beginPath();
+    ctx.arc(-45 + sway * 0.6, -210, 58, 0, Math.PI * 2);
+    ctx.arc(45 + sway * 0.6, -205, 56, 0, Math.PI * 2);
+    ctx.arc(sway, -255, 66, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = leafLight;
+    ctx.beginPath();
+    ctx.arc(-22 + sway * 0.8, -225, 52, 0, Math.PI * 2);
+    ctx.arc(28 + sway * 0.8, -220, 48, 0, Math.PI * 2);
+    ctx.arc(4 + sway, -268, 50, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawStreetLamp(x, baseY) {
+    ctx.save();
+    ctx.translate(x, baseY);
+    ctx.fillStyle = '#37474F';
+    ctx.fillRect(-4, -155, 8, 155);
+    ctx.fillRect(-10, -8, 20, 8);
+
+    ctx.beginPath();
+    ctx.moveTo(-14, -155);
+    ctx.lineTo(14, -155);
+    ctx.lineTo(10, -180);
+    ctx.lineTo(-10, -180);
+    ctx.closePath();
+    ctx.fill();
+
+    const lampOn = clamp((dayCycleProgress - 0.38) * 2.2, 0, 1);
+    if (lampOn > 0.02) {
+      const g = ctx.createRadialGradient(0, -167, 4, 0, -167, 68);
+      g.addColorStop(0, `rgba(255, 238, 145, ${0.85 * lampOn})`);
+      g.addColorStop(1, 'rgba(255, 210, 90, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(0, -167, 68, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = lampOn > 0.1 ? '#FFF59D' : '#E0F7FA';
+    ctx.fillRect(-8, -176, 16, 17);
+    ctx.restore();
+  }
+
+  function drawBicycle(x, y) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.strokeStyle = '#37474F';
+    ctx.lineWidth = 4;
+    for (const wx of [-32, 32]) {
+      ctx.beginPath();
+      ctx.arc(wx, 0, 20, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#90A4AE';
+      ctx.beginPath();
+      ctx.arc(wx, 0, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#E53935';
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-32, 0);
+    ctx.lineTo(-4, 0);
+    ctx.lineTo(20, -24);
+    ctx.lineTo(-14, -24);
+    ctx.closePath();
+    ctx.moveTo(-4, 0);
+    ctx.lineTo(-16, -32);
+    ctx.moveTo(32, 0);
+    ctx.lineTo(18, -36);
+    ctx.stroke();
+    ctx.strokeStyle = '#4E342E';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(-23, -33);
+    ctx.lineTo(-10, -33);
+    ctx.moveTo(12, -37);
+    ctx.lineTo(23, -35);
+    ctx.stroke();
+    ctx.fillStyle = '#D7A86E';
+    drawRoundedRect(21, -33, 15, 13, 3);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawPigeons() {
+    for (let idx = 0; idx < pigeons.length; idx++) {
+      const pg = pigeons[idx];
+      ctx.save();
+      ctx.translate(pg.x, pg.y + pg.hopY);
+
+      // Soft highlight halo around the target bird when Adult is in Stage 2 (Bird-watching)!
+      if (adult.stage === 1 && adult.subState === 'safe' && !sandwichTransition && (adult.birdTargetIdx % pigeons.length) === idx) {
+        ctx.fillStyle = 'rgba(255, 245, 157, 0.38)';
+        ctx.beginPath();
+        ctx.arc(0, -12, 28 + Math.sin(globalTime * 5) * 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.scale(pg.dir, 1);
+
+      ctx.fillStyle = 'rgba(0,0,0,0.14)';
+      ctx.beginPath();
+      ctx.ellipse(0, -pg.hopY + 3, 15, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      const step = pg.state === 'walk' ? Math.sin(globalTime * 16) * 4 : 0;
+      ctx.strokeStyle = '#E65100';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-3, -6); ctx.lineTo(-3 - step, 2);
+      ctx.moveTo(3, -6);  ctx.lineTo(3 + step, 2);
+      ctx.stroke();
+
+      ctx.fillStyle = pg.color;
+      ctx.beginPath();
+      ctx.ellipse(-2, -13, 16, 11, -0.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#546E7A';
+      ctx.beginPath();
+      ctx.moveTo(-15, -13);
+      ctx.lineTo(-26, -18);
+      ctx.lineTo(-24, -9);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(-3, -13, 10, 6.5, -0.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.save();
+      ctx.translate(10, -17);
+      ctx.rotate(pg.peck * 0.75);
+      ctx.fillStyle = '#66BB6A';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 5.5, 4.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = pg.color;
+      ctx.beginPath();
+      ctx.arc(2, -6, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFB300';
+      ctx.beginPath();
+      ctx.moveTo(8, -7);
+      ctx.lineTo(15, -4.5);
+      ctx.lineTo(8, -2.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#212121';
+      ctx.beginPath();
+      ctx.arc(4.5, -7, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.restore();
+    }
+  }
+
+  // ==================== BENCH, BASKET & THE ADULT (Fixes #1 & #4) ====================
+  function drawBenchAndAdult() {
+    // Wooden Park Bench (x: 135..715, leaving right area open for the Kid's Side Plate Table!)
+    ctx.save();
+    ctx.fillStyle = '#37474F';
+    ctx.fillRect(175, 450, 14, 240);
+    ctx.fillRect(655, 450, 14, 240);
+
+    for (let row = 0; row < 3; row++) {
+      ctx.fillStyle = row % 2 === 0 ? '#A96E44' : '#9C6239';
+      drawRoundedRect(140, 462 + row * 40, 560, 30, 7);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#B87A4E';
+    drawRoundedRect(130, 595, 580, 34, 9);
+    ctx.fill();
+    ctx.fillStyle = '#87512B';
+    drawRoundedRect(135, 624, 570, 14, 5);
+    ctx.fill();
+    ctx.fillStyle = '#37474F';
+    drawRoundedRect(128, 540, 22, 65, 8);
+    ctx.fill();
+    drawRoundedRect(690, 540, 22, 65, 8);
+    ctx.fill();
+    ctx.restore();
+
+    // Woven Picnic Basket next to Adult (x: 202, y: 580)
+    ctx.save();
+    ctx.translate(202, 580);
+    ctx.fillStyle = '#C68B59';
+    drawRoundedRect(-50, -46, 100, 68, 12);
+    ctx.fill();
+    ctx.strokeStyle = '#8D5B34';
+    ctx.lineWidth = 3;
+    for (let gx = -36; gx <= 36; gx += 18) {
+      ctx.beginPath();
+      ctx.moveTo(gx, -44);
+      ctx.lineTo(gx, 20);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#EF5350';
+    drawRoundedRect(-54, -52, 108, 16, 7);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    for (let cx = -42; cx <= 38; cx += 20) {
+      ctx.fillRect(cx, -52, 10, 16);
+    }
+    ctx.strokeStyle = '#8D5B34';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(0, -50, 33, Math.PI, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // THE ADULT CHARACTER (Sitting on bench at x: 350, y: 492)
+    ctx.save();
+    ctx.translate(350, 492);
+
+    // Torso (leans slightly toward faceTurnX so whole posture communicates attention!)
+    const bodyLean = adult.faceTurnX * 0.18;
+    ctx.save();
+    ctx.translate(bodyLean, 0);
+    ctx.fillStyle = '#4E7AC7';
+    drawRoundedRect(-76, -15, 152, 138, 46);
+    ctx.fill();
+    ctx.fillStyle = '#739CE0';
+    ctx.fillRect(-68, 28, 136, 16);
+    ctx.fillRect(-70, 66, 140, 16);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.moveTo(-26, -12);
+    ctx.lineTo(0, 16);
+    ctx.lineTo(26, -12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Right arm resting near the sandwich plate
+    ctx.strokeStyle = '#4E7AC7';
+    ctx.lineWidth = 30;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(62 + bodyLean, 22);
+    ctx.quadraticCurveTo(92, 75, 104, 106);
+    ctx.stroke();
+    ctx.fillStyle = '#FFCCAC';
+    ctx.beginPath();
+    ctx.arc(106, 112, 16, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Left arm pose depends on 4 stages
+    if (adult.stage === 0 && (!sandwichTransition || sandwichTransition.phase !== 'allCleared')) {
+      // Stage 1: Holding glowing smartphone clearly out to the left!
+      const tapOff = Math.sin(adult.phoneTapTimer * 9) * 3.5;
+      ctx.strokeStyle = '#4E7AC7';
+      ctx.lineWidth = 30;
+      ctx.beginPath();
+      ctx.moveTo(-64 + bodyLean, 24);
+      ctx.quadraticCurveTo(-118, 42, -134, -14);
+      ctx.stroke();
+
+      // Smartphone
+      ctx.save();
+      ctx.translate(-140, -34);
+      ctx.rotate(-0.22);
+      ctx.fillStyle = '#263238';
+      drawRoundedRect(-22, -37, 44, 74, 9);
+      ctx.fill();
+      ctx.fillStyle = '#4DD0E1';
+      drawRoundedRect(-17, -30, 34, 58, 5);
+      ctx.fill();
+
+      // Bright cyan attention beam from phone screen when Adult is looking at phone!
+      if (!adult.isWatching && adult.subState === 'safe') {
+        ctx.fillStyle = 'rgba(77, 208, 225, 0.34)';
+        ctx.beginPath();
+        ctx.moveTo(17, -28);
+        ctx.lineTo(118, -72);
+        ctx.lineTo(118, 26);
+        ctx.lineTo(17, 28);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+
+      ctx.fillStyle = '#FFCCAC';
+      ctx.beginPath();
+      ctx.arc(-132, -12 + tapOff, 16, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (adult.stage === 3 || (sandwichTransition && (sandwichTransition.phase === 'stageSwap' || (sandwichTransition.phase === 'allCleared' && sandwichTransition.timer <= 1.1)))) {
+      const rummage = Math.sin(globalTime * 11) * 6;
+      ctx.strokeStyle = '#4E7AC7';
+      ctx.lineWidth = 30;
+      ctx.beginPath();
+      ctx.moveTo(-64 + bodyLean, 22);
+      ctx.quadraticCurveTo(-112, 52, -142 + rummage, 78);
+      ctx.stroke();
+      ctx.fillStyle = '#FFCCAC';
+      ctx.beginPath();
+      ctx.arc(-144 + rummage, 82, 16, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = '#4E7AC7';
+      ctx.lineWidth = 30;
+      ctx.beginPath();
+      ctx.moveTo(-64 + bodyLean, 22);
+      ctx.quadraticCurveTo(-92, 72, -74, 106);
+      ctx.stroke();
+      ctx.fillStyle = '#FFCCAC';
+      ctx.beginPath();
+      ctx.arc(-72, 110, 16, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Neck
+    ctx.fillStyle = '#F5B995';
+    drawRoundedRect(-18 + bodyLean * 0.6, -36, 36, 30, 10);
+    ctx.fill();
+
+    // ==================== 2.5D EXPRESSIVE HEAD (Fix #1) ====================
+    ctx.save();
+    ctx.translate(bodyLean * 0.8 + adult.faceTurnX * 0.3, -82 + adult.headBob);
+    ctx.rotate(adult.headTilt);
+
+    const fx = adult.faceTurnX; // -33 (turned far left) .. +32 (turned far right at sandwich)
+    const fy = adult.faceTurnY; // -18 (chin up at birds) .. +18 (chin down)
+
+    // Back ear (partially tucked behind head when turned!) & Front ear (prominent!)
+    ctx.fillStyle = '#F5B995';
+    // Left ear
+    if (fx > -28) {
+      const leftEarX = -56 + fx * 0.35;
+      ctx.beginPath();
+      ctx.arc(leftEarX, 4 - fy * 0.2, fx > 10 ? 15 : 11, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Right ear
+    if (fx < 28) {
+      const rightEarX = 56 + fx * 0.35;
+      ctx.beginPath();
+      ctx.arc(rightEarX, 4 - fy * 0.2, fx < -10 ? 15 : 11, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Back hair volume shifting opposite to face turn for 3D depth
+    ctx.fillStyle = '#4E342E';
+    ctx.beginPath();
+    ctx.arc(-fx * 0.25, -8, 60, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Head base
+    ctx.fillStyle = '#FFD3B6';
+    ctx.beginPath();
+    ctx.arc(0, 0, 58, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Forehead hair & Beret Hat shifting with 2.5D head turn
+    ctx.fillStyle = '#5D4037';
+    ctx.beginPath();
+    ctx.arc(fx * 0.2, -16 + fy * 0.25, 58, Math.PI * 1.04, Math.PI * 1.96);
+    ctx.fill();
+
+    ctx.fillStyle = '#8D6E63';
+    ctx.beginPath();
+    ctx.ellipse(-4 - fx * 0.22, -52 + fy * 0.2, 56, 22, -0.08 + fx * 0.003, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(-6 - fx * 0.25, -73 + fy * 0.2, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Facial features shifted horizontally by `fx * 0.72` and vertically by `fy * 0.55`!
+    const featX = fx * 0.72;
+    const featY = fy * 0.55;
+
+    // Rosy cheeks (perspective foreshortened on the turned side)
+    ctx.fillStyle = adult.isWatching ? 'rgba(255, 82, 82, 0.48)' : 'rgba(255, 138, 128, 0.44)';
+    const leftCheekScale = clamp(1 + fx * 0.014, 0.45, 1.15);
+    const rightCheekScale = clamp(1 - fx * 0.014, 0.45, 1.15);
+    ctx.beginPath();
+    ctx.ellipse(featX - 31 * leftCheekScale, featY + 14, 11 * leftCheekScale, 7.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(featX + 31 * rightCheekScale, featY + 14, 11 * rightCheekScale, 7.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Eyes: Wide, super expressive, foreshortened in 2.5D!
+    for (const side of [-1, 1]) {
+      const sideScale = side === -1 ? clamp(1 + fx * 0.012, 0.58, 1.15) : clamp(1 - fx * 0.012, 0.58, 1.15);
+      const ex = featX + side * 21 * sideScale;
+      const ey = featY - 5;
+
+      if (adult.eyeOpen < 0.22) {
+        // Tightly closed / sleeping curved eyes
+        ctx.strokeStyle = '#3E2723';
+        ctx.lineWidth = 4.2;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(ex, ey + 2, 11 * sideScale, 0.12 * Math.PI, 0.88 * Math.PI);
+        ctx.stroke();
+      } else {
+        // When watching sandwich (`adult.isWatching`), eyes bulge HUGE (`eyeOpen = 1.32`) with bright white sclera & sharp pupils!
+        const rx = (adult.isWatching ? 16.5 : 13.5) * sideScale;
+        const ry = (adult.isWatching ? 19.5 : 14.5) * Math.min(adult.eyeOpen, 1.25);
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.ellipse(ex, ey, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = adult.isWatching ? '#B71C1C' : '#4E342E';
+        ctx.lineWidth = adult.isWatching ? 3.2 : 2.2;
+        ctx.stroke();
+
+        // Pupil pushed strongly to edge in gaze direction so 5yo reads eye direction across the room!
+        const px = ex + adult.eyeX * (rx * 0.48);
+        const py = ey + adult.eyeY * (ry * 0.45);
+        const pupilR = adult.isWatching ? 7.2 : 6.0;
+
+        ctx.fillStyle = '#1A2327';
+        ctx.beginPath();
+        ctx.arc(px, py, pupilR * Math.max(0.75, sideScale), 0, Math.PI * 2);
+        ctx.fill();
+
+        // Eye catchlight sparkle
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(px - 2.2, py - 2.5, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Expressive Eyebrows
+      ctx.strokeStyle = '#3E2723';
+      ctx.lineWidth = adult.isWatching ? 4.8 : 3.8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      if (adult.isWatching) {
+        // Sharp alert V-brows!
+        const innerDrop = 6;
+        ctx.moveTo(ex - 12 * sideScale, ey - 22 - side * innerDrop);
+        ctx.lineTo(ex + 12 * sideScale, ey - 22 + side * innerDrop);
+      } else {
+        const browLift = adult.subState === 'confused' ? -8 : -2;
+        ctx.moveTo(ex - 11 * sideScale, ey - 19 + browLift);
+        ctx.quadraticCurveTo(ex, ey - 24 + browLift, ex + 11 * sideScale, ey - 19 + browLift);
+      }
+      ctx.stroke();
+    }
+
+    // 2.5D Nose pointing in turn direction!
+    ctx.fillStyle = '#F29D77';
+    ctx.strokeStyle = '#D97F59';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(featX + fx * 0.18, featY + 7, 8.5, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Giant sleep snot bubble in Stage 3 (Dozing off!)
+    if (adult.sleepBubble > 0.05) {
+      const r = 13 + adult.sleepBubble * 22;
+      const bx = featX + fx * 0.18 - 8 - r * 0.55;
+      const by = featY + 9 - r * 0.25;
+      ctx.fillStyle = 'rgba(225, 245, 254, 0.82)';
+      ctx.strokeStyle = '#29B6F6';
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.arc(bx, by, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(bx - r * 0.32, by - r * 0.32, r * 0.25, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Mouth shifted in 2.5D
+    ctx.strokeStyle = '#5D4037';
+    ctx.lineWidth = 3.5;
+    ctx.lineCap = 'round';
+    const mx = featX * 0.92;
+    const my = featY + 25;
+    if (sandwichTransition && sandwichTransition.phase === 'allCleared' && sandwichTransition.timer > 1.1) {
+      ctx.fillStyle = '#D87A68';
+      ctx.beginPath();
+      ctx.ellipse(mx, my, 9, 11, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (adult.isWatching) {
+      // Alert "!" O-mouth or firm frown
+      ctx.fillStyle = '#C65D4E';
+      ctx.beginPath();
+      ctx.ellipse(mx, my + 1, 8, 6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (adult.stage === 2 && adult.subState === 'safe') {
+      ctx.fillStyle = '#E5988B';
+      ctx.beginPath();
+      ctx.arc(mx, my + 1, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.arc(mx, my - 4, 12, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.stroke();
+    }
+
+    ctx.restore(); // end head
+
+    // Clear Dotted Sightline when distracted so 5yo immediately sees WHERE Adult is looking! (Fix #1)
+    drawDistractionSightline();
+
+    // LARGE Thought Bubble + Visual 4-Stage Gap Progression Strip above Adult! (Fixes #1 & #4)
+    drawLargeThoughtBubbleAndStageProgression();
+
+    ctx.restore(); // end adult
+  }
+
+  function drawDistractionSightline() {
+    if (adult.isWatching || adult.subState !== 'safe' || sandwichTransition) return;
+
+    const eyeWorldX = adult.faceTurnX * 0.95;
+    const eyeWorldY = -84 + adult.headBob + adult.faceTurnY * 0.55;
+
+    ctx.save();
+    if (adult.stage === 0) {
+      // Sightline straight to Smartphone!
+      ctx.strokeStyle = 'rgba(38, 198, 218, 0.78)';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([8, 8]);
+      ctx.beginPath();
+      ctx.moveTo(eyeWorldX - 18, eyeWorldY + 4);
+      ctx.lineTo(-125, -34);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (adult.stage === 1) {
+      // Sightline pointing UP toward the watched pigeon!
+      const bird = pigeons[adult.birdTargetIdx % pigeons.length];
+      const relBirdX = bird.x - 350;
+      const relBirdY = (bird.y - 16) - 492;
+      ctx.strokeStyle = 'rgba(102, 187, 106, 0.72)';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([10, 9]);
+      ctx.beginPath();
+      ctx.moveTo(eyeWorldX, eyeWorldY - 6);
+      ctx.lineTo(lerp(eyeWorldX, relBirdX, 0.78), lerp(eyeWorldY - 6, relBirdY, 0.78));
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+
+  // Fix #1 & Fix #4: Giant readable Thought Bubble + Visual Stage Progression Strip showing gap length growing!
+  function drawLargeThoughtBubbleAndStageProgression() {
+    // 1. Confused Empty-Bread Bubble when all ingredients are stolen!
+    if (sandwichTransition && sandwichTransition.phase === 'allCleared' && sandwichTransition.timer > 1.0) {
+      drawBigCloudBubble(115, -205, 76, 54, '#7E57C2', '#FFFDF7');
+      ctx.fillStyle = '#D7995B';
+      drawRoundedRect(64, -214, 52, 14, 5);
+      ctx.fill();
+      drawRoundedRect(64, -197, 52, 14, 5);
+      ctx.fill();
+      ctx.strokeStyle = '#7E57C2';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      for (let a = 0; a < Math.PI * 3.6; a += 0.25) {
+        const rad = 1.9 * a;
+        const sx = 144 + Math.cos(a) * rad;
+        const sy = -203 + Math.sin(a) * rad;
+        if (a === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.stroke();
+      return;
+    }
+
+    // 2. LARGE Main Thought/Status Bubble (Left of Adult's head: x -138, y -202, size ~124x96!)
+    const bx = -138;
+    const by = -202;
+
+    if (adult.isWatching) {
+      // RED DANGER EYE BUBBLE! Huge wide-open eye icon telling 5yo "DON'T MOVE!"
+      const pulse = 1 + Math.sin(globalTime * 18) * 0.07;
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.scale(pulse, pulse);
+      drawBigCloudBubble(0, 0, 66, 50, '#E53935', '#FFEBEE', true);
+
+      // Giant alert cartoon eye inside bubble
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = '#C62828';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 36, 22, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#D32F2F';
+      ctx.beginPath();
+      ctx.arc(8, 2, 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#111111';
+      ctx.beginPath();
+      ctx.arc(9, 2, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(6, -2, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (adult.subState === 'warn') {
+      // YELLOW WARNING BUBBLE: Eye starting to open!
+      drawBigCloudBubble(bx, by, 64, 48, '#FFA000', '#FFF8E1', true);
+      ctx.save();
+      ctx.translate(bx, by);
+      // Warning triangle with eye
+      ctx.fillStyle = '#FFB300';
+      ctx.strokeStyle = '#E65100';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(0, -24);
+      ctx.lineTo(27, 20);
+      ctx.lineTo(-27, 20);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Exclamation shape (pure graphic bar + dot)
+      ctx.fillStyle = '#3E2723';
+      drawRoundedRect(-3.5, -10, 7, 16, 3);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0, 13, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else {
+      // SAFE GREEN-BORDERED DISTRACTION BUBBLE! Shows current stage icon HUGE + Safe Window Gauge!
+      drawBigCloudBubble(bx, by, 66, 50, '#43A047', '#F1F8E9', true);
+
+      // Safe gap remaining arc around the icon
+      const safeRatio = clamp(adult.subTimer / Math.max(0.1, adult.subDuration), 0, 1);
+      ctx.save();
+      ctx.translate(bx, by - 3);
+      drawStagePictogram(adult.stage, 1.45);
+      ctx.restore();
+
+      // Visual Gap Length Bar inside bottom of bubble!
+      // Smartphone = Short bar (36px), Bird = Medium bar (64px), Sleep = Long bar (94px)!
+      const maxBarW = adult.stage === 0 ? 40 : adult.stage === 1 ? 66 : adult.stage === 2 ? 94 : 34;
+      const barX = bx - maxBarW * 0.5;
+      const barY = by + 27;
+      ctx.fillStyle = 'rgba(0,0,0,0.12)';
+      drawRoundedRect(barX, barY, maxBarW, 10, 5);
+      ctx.fill();
+      ctx.fillStyle = '#43A047';
+      drawRoundedRect(barX, barY, maxBarW * safeRatio, 10, 5);
+      ctx.fill();
+    }
+
+    // 3. 4-STAGE PROGRESSION PILL BAR right above Adult's beret (Fix #4: Shows Phone -> Bird -> Sleep -> Basket & growing gap bars!)
+    const stripX = 18;
+    const stripY = -205;
+    ctx.save();
+    ctx.translate(stripX, stripY);
+    ctx.fillStyle = 'rgba(255, 253, 245, 0.94)';
+    ctx.strokeStyle = '#8D6E63';
+    ctx.lineWidth = 2.8;
+    drawRoundedRect(-118, -32, 236, 64, 20);
+    ctx.fill();
+    ctx.stroke();
+
+    // Stage progress fill along bottom of strip
+    const stageProg = clamp(adult.stageTimer / Math.max(1, adult.stageDuration), 0, 1);
+
+    for (let s = 0; s < 4; s++) {
+      const cx = -84 + s * 56;
+      const isCurrent = adult.stage === s;
+
+      // Connecting arrow chevron between stages
+      if (s < 3) {
+        ctx.strokeStyle = '#BCAAA4';
+        ctx.lineWidth = 2.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(cx + 23, -4);
+        ctx.lineTo(cx + 29, 0);
+        ctx.lineTo(cx + 23, 4);
+        ctx.stroke();
+      }
+
+      // Stage circle
+      ctx.fillStyle = isCurrent ? '#FFF59D' : '#ECEFF1';
+      ctx.strokeStyle = isCurrent ? '#F57F17' : '#CFD8DC';
+      ctx.lineWidth = isCurrent ? 3.2 : 2;
+      ctx.beginPath();
+      ctx.arc(cx, -4, isCurrent ? 20 : 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.save();
+      ctx.translate(cx, -4);
+      if (!isCurrent) ctx.globalAlpha = 0.55;
+      drawStagePictogram(s, isCurrent ? 0.72 : 0.56);
+      ctx.restore();
+
+      // Green Gap-Length dots under stages 0, 1, 2 (1 dot -> 2 dots -> 3 dots showing safe gap gets LONGER!)
+      const gapDots = s === 0 ? 1 : s === 1 ? 2 : s === 2 ? 3 : 1;
+      for (let d = 0; d < gapDots; d++) {
+        const dx = cx - ((gapDots - 1) * 4.5) + d * 9;
+        ctx.fillStyle = s === 3 ? '#FFB74D' : (isCurrent ? '#2E7D32' : '#A5D6A7');
+        ctx.beginPath();
+        ctx.arc(dx, 22, isCurrent ? 3.6 : 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Current stage timer arc
+      if (isCurrent) {
+        ctx.strokeStyle = '#FF8F00';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.arc(cx, -4, 20, -Math.PI * 0.5, -Math.PI * 0.5 + stageProg * Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawStagePictogram(stageId, scale) {
+    ctx.save();
+    ctx.scale(scale, scale);
+    if (stageId === 0) {
+      // Smartphone icon
+      ctx.fillStyle = '#263238';
+      drawRoundedRect(-11, -17, 22, 34, 5);
+      ctx.fill();
+      ctx.fillStyle = '#4DD0E1';
+      ctx.fillRect(-8, -12, 16, 24);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(0, 14, 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (stageId === 1) {
+      // Cute bluebird icon
+      ctx.fillStyle = '#29B6F6';
+      ctx.beginPath();
+      ctx.ellipse(-2, 4, 13, 9, -0.1, 0, Math.PI * 2);
+      ctx.arc(9, -5, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFA000';
+      ctx.beginPath();
+      ctx.moveTo(16, -6);
+      ctx.lineTo(23, -3);
+      ctx.lineTo(16, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#212121';
+      ctx.beginPath();
+      ctx.arc(11, -6, 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (stageId === 2) {
+      // Golden Crescent Moon & Sleep Stars (no letters!)
+      ctx.fillStyle = '#FFA000';
+      ctx.beginPath();
+      ctx.arc(-2, 1, 14, 0.25, Math.PI * 1.68);
+      ctx.quadraticCurveTo(-5, -2, -2, -13);
+      ctx.fill();
+      ctx.fillStyle = '#FFD54F';
+      drawStar(11, -8, 4, 5.5, 2.4);
+      drawStar(16, 3, 4, 4, 1.8);
+    } else {
+      // Picnic Basket / Next Sandwich icon
+      ctx.fillStyle = '#C68B59';
+      drawRoundedRect(-14, -3, 28, 17, 4);
+      ctx.fill();
+      ctx.fillStyle = '#EF5350';
+      ctx.fillRect(-15, -6, 30, 5);
+      ctx.strokeStyle = '#8D5B34';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, -5, 10, Math.PI, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawBigCloudBubble(cx, cy, rx, ry, borderCol, fillCol, tailToRight = false) {
+    ctx.save();
+    ctx.fillStyle = fillCol;
+    ctx.strokeStyle = borderCol;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    const dir = tailToRight ? 1 : -1;
+    ctx.beginPath();
+    ctx.arc(cx + dir * rx * 0.55, cy + ry + 9, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx + dir * rx * 0.78, cy + ry + 21, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // ==================== GAZE BEAM / WARNING INDICATOR ====================
+  function drawGazeIndicator() {
+    const eyeOriginX = 350 + adult.faceTurnX * 0.95;
+    const eyeOriginY = 410 + adult.headBob + adult.faceTurnY * 0.55;
+
+    if (adult.subState === 'warn' && !sandwichTransition) {
+      const pulse = 0.5 + 0.5 * Math.sin(globalTime * 22);
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 193, 7, ${0.6 + pulse * 0.4})`;
+      ctx.lineWidth = 5.5;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 3; i++) {
+        const ang = -0.35 + i * 0.35;
+        ctx.beginPath();
+        ctx.moveTo(eyeOriginX + 42 + Math.cos(ang) * 14, eyeOriginY - 12 + Math.sin(ang) * 14);
+        ctx.lineTo(eyeOriginX + 42 + Math.cos(ang) * 32, eyeOriginY - 12 + Math.sin(ang) * 32);
+        ctx.stroke();
+      }
+
+      const grad = ctx.createLinearGradient(eyeOriginX, eyeOriginY, SANDWICH_X, SANDWICH_BASE_Y - 60);
+      grad.addColorStop(0, 'rgba(255, 213, 79, 0.32)');
+      grad.addColorStop(1, 'rgba(255, 213, 79, 0.06)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(eyeOriginX, eyeOriginY);
+      ctx.lineTo(SANDWICH_X - 135, SANDWICH_BASE_Y + 10);
+      ctx.lineTo(SANDWICH_X + 145, SANDWICH_BASE_Y - 110);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    } else if (adult.isWatching) {
+      // Bold unmistakable red gaze spotlight locking onto the sandwich!
+      ctx.save();
+      const grad = ctx.createLinearGradient(eyeOriginX, eyeOriginY, SANDWICH_X, SANDWICH_BASE_Y - 40);
+      grad.addColorStop(0, 'rgba(255, 61, 61, 0.52)');
+      grad.addColorStop(1, 'rgba(255, 61, 61, 0.16)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(eyeOriginX, eyeOriginY);
+      ctx.lineTo(SANDWICH_X - 165, SANDWICH_BASE_Y + 28);
+      ctx.lineTo(SANDWICH_X + 175, SANDWICH_BASE_Y - 135);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(229, 57, 53, 0.8)';
+      ctx.lineWidth = 4.5;
+      ctx.setLineDash([12, 10]);
+      ctx.beginPath();
+      ctx.ellipse(SANDWICH_X, SANDWICH_BASE_Y - 65, 172, 125, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }
+
+  // ==================== VISIBLE SIDE-PLATE MOUNTAIN BESIDE BENCH (Fix #3) ====================
+  function drawVisibleSidePlateMountain() {
+    ctx.save();
+
+    // Ground shadow under kid's wooden tree-stump side table right beside the bench!
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+    ctx.beginPath();
+    ctx.ellipse(PLATE_STAGE_X, PLATE_STAGE_Y + 92, 178, 30, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Cute Park Wooden Stump / Picnic Side-Table in completely open view next to bench (x: 955, y: 716)
+    ctx.fillStyle = '#795548';
+    drawRoundedRect(PLATE_STAGE_X - 115, PLATE_STAGE_Y + 4, 230, 88, 22);
+    ctx.fill();
+    // Wood bark vertical ridges
+    ctx.strokeStyle = '#5D4037';
+    ctx.lineWidth = 4;
+    for (let wx = -82; wx <= 82; wx += 34) {
+      ctx.beginPath();
+      ctx.moveTo(PLATE_STAGE_X + wx, PLATE_STAGE_Y + 18);
+      ctx.lineTo(PLATE_STAGE_X + wx, PLATE_STAGE_Y + 84);
+      ctx.stroke();
+    }
+    // Warm wood top surface
+    ctx.fillStyle = '#D7A86E';
+    ctx.strokeStyle = '#8D5B34';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.ellipse(PLATE_STAGE_X, PLATE_STAGE_Y + 6, 172, 46, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Cheerful yellow-checkered picnic napkin spread under the kid's secret plate!
+    ctx.fillStyle = '#FFF59D';
+    ctx.strokeStyle = '#FBC02D';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(PLATE_STAGE_X, PLATE_STAGE_Y - 38);
+    ctx.lineTo(PLATE_STAGE_X + 162, PLATE_STAGE_Y + 8);
+    ctx.lineTo(PLATE_STAGE_X, PLATE_STAGE_Y + 54);
+    ctx.lineTo(PLATE_STAGE_X - 162, PLATE_STAGE_Y + 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Jelly bounce when new stolen ingredient lands!
+    const bounceScaleY = 1 - Math.sin(hiddenPlateBounce * Math.PI) * 0.13;
+    const bounceScaleX = 1 + Math.sin(hiddenPlateBounce * Math.PI) * 0.09;
+
+    ctx.save();
+    ctx.translate(PLATE_STAGE_X, PLATE_STAGE_Y);
+    ctx.scale(bounceScaleX, bounceScaleY);
+    ctx.translate(-PLATE_STAGE_X, -PLATE_STAGE_Y);
+
+    // Side dishes appear when the mountain gets huge (>16 and >32 items), Main Big Plate always centered & gleaming!
+    const plates = [
+      { x: PLATE_STAGE_X - 112, y: PLATE_STAGE_Y + 14, r: 68, show: platePile.length > 16 },
+      { x: PLATE_STAGE_X + 112, y: PLATE_STAGE_Y + 14, r: 68, show: platePile.length > 32 },
+      { x: PLATE_STAGE_X, y: PLATE_STAGE_Y - 2, r: 114, show: true }
+    ];
+
+    for (const pl of plates) {
+      if (!pl.show) continue;
+      // Plate rim shadow
+      ctx.fillStyle = '#64B5F6';
+      ctx.beginPath();
+      ctx.ellipse(pl.x, pl.y + 8, pl.r, pl.r * 0.3, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Glossy white-blue plate face
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = '#1E88E5';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.ellipse(pl.x, pl.y, pl.r - 3, pl.r * 0.27, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Inner plate ring
+      ctx.strokeStyle = '#BBDEFB';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.ellipse(pl.x, pl.y + 1, pl.r * 0.68, pl.r * 0.17, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      // Cute blue star dots on plate rim
+      ctx.fillStyle = '#2196F3';
+      for (let a = 0; a < Math.PI * 2; a += Math.PI / 4) {
+        ctx.beginPath();
+        ctx.arc(pl.x + Math.cos(a) * (pl.r - 15), pl.y + Math.sin(a) * (pl.r * 0.22), 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Little child's eager hands holding the rim of their prize plate from the bottom!
+    ctx.fillStyle = '#FFCCAC';
+    ctx.strokeStyle = '#D99B78';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(PLATE_STAGE_X - 96, PLATE_STAGE_Y + 20, 17, 0, Math.PI * 2);
+    ctx.arc(PLATE_STAGE_X + 96, PLATE_STAGE_Y + 20, 17, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Draw EVERY stolen ingredient LARGE (width 156px!) stacking sky-high in plain sight!
+    for (let i = 0; i < platePile.length; i++) {
+      const item = platePile[i];
+      const pos = getStolenPlateSlotPosition(i);
+      const w = pos.colIdx === 0 ? 158 : 112;
+      const swayX = Math.sin(globalTime * 2.6 + i * 0.35) * Math.min(i * 0.32, 6);
+      drawIngredientShape(item.typeId, pos.x + swayX, pos.y, w, 0.96, item.seed);
+    }
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  // ==================== SANDWICH & GESTURE HINT ====================
+  function drawSandwichArea() {
+    ctx.save();
+    // Folding wooden bench tray
+    ctx.fillStyle = '#8D5B34';
+    drawRoundedRect(SANDWICH_X - 176, SANDWICH_BASE_Y - 4, 352, 44, 14);
+    ctx.fill();
+
+    // White ceramic sandwich plate
+    ctx.fillStyle = '#CFD8DC';
+    ctx.beginPath();
+    ctx.ellipse(SANDWICH_X, SANDWICH_BASE_Y + 6, 165, 36, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.ellipse(SANDWICH_X, SANDWICH_BASE_Y + 1, 159, 32, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#E0E0E0';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(SANDWICH_X, SANDWICH_BASE_Y + 1, 120, 21, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Bottom Bread Slice
+    drawBreadSlice(SANDWICH_X, SANDWICH_BASE_Y - 10, SANDWICH_WIDTH, 26, 0, false);
+
+    const gapBonus = getChainGapBonus();
+
+    // Stacked Ingredients
+    for (let i = 0; i < sandwichIngredients.length; i++) {
+      const ing = sandwichIngredients[i];
+      const wobbleShift = Math.sin(globalTime * 34 + i * 1.4) * breadWobble * 5;
+      const drawX = SANDWICH_X + ing.offsetX + wobbleShift;
+      const drawY = ing.y;
+
+      if (ing.highlight > 0.05) {
+        ctx.save();
+        ctx.strokeStyle = adult.isWatching
+          ? `rgba(255, 82, 82, ${0.9 * ing.highlight})`
+          : `rgba(255, 255, 255, ${0.82 * ing.highlight})`;
+        ctx.lineWidth = 5.5;
+        ctx.beginPath();
+        ctx.ellipse(drawX, drawY, SANDWICH_WIDTH * 0.54, 14, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      drawIngredientShape(ing.typeId, drawX, drawY, SANDWICH_WIDTH, 1, ing.seed);
+    }
+
+    // Top Bread Y
+    let topTargetY = SANDWICH_BASE_Y - 34;
+    if (sandwichIngredients.length > 0) {
+      const topIng = sandwichIngredients[sandwichIngredients.length - 1];
+      const topDef = INGREDIENT_DEFS[topIng.typeId];
+      topTargetY = topIng.y - topDef.thickness * 0.5 - 14 - gapBonus * 0.6;
+    }
+
+    const topShakeX = Math.sin(globalTime * 38) * breadWobble * 9;
+    const topAngle = breadTilt + Math.sin(globalTime * 32) * breadWobble * 0.09;
+    drawBreadSlice(SANDWICH_X + topShakeX, topTargetY + breadBounceY, SANDWICH_WIDTH, 32, topAngle, true);
+
+    if (breadWobble > 0.45 || dangerCharge > 0.15) {
+      ctx.fillStyle = '#29B6F6';
+      const sw = Math.sin(globalTime * 25) * 6;
+      ctx.beginPath();
+      ctx.arc(SANDWICH_X + 136, topTargetY - 12 + sw, 7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Non-verbal Finger Drag Guide pointing toward the Visible Side Plate!
+    if (!adult.isWatching && !sandwichTransition && sandwichIngredients.length > 0 && (!hasPulledEver || idleHintTimer > 7.5)) {
+      const targetIng = sandwichIngredients[Math.floor(sandwichIngredients.length * 0.5)];
+      const animT = (globalTime * 0.85) % 1;
+      const handX = SANDWICH_X + 20 + animT * 145;
+      const handY = targetIng.y + 10;
+      const alpha = Math.sin(animT * Math.PI) * 0.9;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 5;
+      ctx.setLineDash([8, 8]);
+      ctx.beginPath();
+      ctx.moveTo(SANDWICH_X + 20, targetIng.y);
+      ctx.lineTo(SANDWICH_X + 175, targetIng.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.translate(handX, handY);
+      ctx.rotate(-0.35);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = '#546E7A';
+      ctx.lineWidth = 3;
+      drawRoundedRect(-10, 0, 24, 26, 9);
+      ctx.fill();
+      ctx.stroke();
+      drawRoundedRect(-7, -18, 11, 22, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function drawBreadSlice(x, y, width, height, angle, isTop) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    const hw = width * 0.5;
+
+    ctx.fillStyle = '#C97B36';
+    drawRoundedRect(-hw - 6, -height * 0.5, width + 12, height + 5, 13);
+    ctx.fill();
+
+    ctx.fillStyle = '#FFF5E1';
+    drawRoundedRect(-hw - 2, -height * 0.5 - 3, width + 4, height - 2, 11);
+    ctx.fill();
+
+    if (isTop) {
+      ctx.fillStyle = '#D98B43';
+      ctx.beginPath();
+      ctx.ellipse(0, -height * 0.35, hw + 5, 12, 0, Math.PI, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.beginPath();
+      ctx.ellipse(-hw * 0.35, -height * 0.32, 26, 4, -0.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawCornerFoliage() {
+    // Low decorative bush only on far bottom-left corner so bottom-right plate stays 100% open and clear!
+    ctx.fillStyle = multiStopColor([[56, 142, 60], [68, 132, 52], [52, 88, 42]], dayCycleProgress);
+    ctx.beginPath();
+    ctx.arc(18, 838, 85, 0, Math.PI * 2);
+    ctx.arc(105, 848, 68, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // ==================== FLYING ITEMS, PARTICLES & HEART ALERTS ====================
+  function drawFlyingItemsAndParticles() {
+    for (const f of flyingItems) {
+      const t = clamp(f.t, 0, 1);
+      const x = lerp(f.startX, f.endX, t);
+      const y = lerp(f.startY, f.endY, t) - Math.sin(t * Math.PI) * 155;
+      const w = lerp(f.mode === 'toPlate' ? SANDWICH_WIDTH : 158, f.mode === 'toPlate' ? 158 : SANDWICH_WIDTH, t);
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(Math.sin(t * Math.PI * 2) * 0.25);
+      drawIngredientShape(f.typeId, 0, 0, w, 0.96, f.seed);
+      ctx.restore();
+    }
+
+    for (const p of particles) {
+      ctx.save();
+      ctx.globalAlpha = clamp(p.life, 0, 1);
+      ctx.fillStyle = p.color;
+      ctx.translate(p.x, p.y);
+      if (p.type === 'drop') {
+        ctx.beginPath();
+        ctx.arc(0, 0, p.size, 0, Math.PI);
+        ctx.lineTo(0, -p.size * 1.6);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        drawStar(0, 0, 5, p.size, p.size * 0.48);
+      }
+      ctx.restore();
+    }
+
+    // Animated Red Dokidoki Heart Strike flying/popping when caught moving! (Fix #4)
+    for (const al of floatingAlerts) {
+      const prog = 1 - clamp(al.life, 0, 1);
+      const x = lerp(al.x, al.targetX, Math.pow(prog, 1.5));
+      const y = lerp(al.y, al.targetY, Math.pow(prog, 1.5)) - Math.sin(prog * Math.PI) * 45;
+      const s = 1.5 - prog * 0.55;
+      ctx.save();
+      ctx.globalAlpha = clamp(al.life * 1.4, 0, 1);
+      ctx.translate(x, y);
+      ctx.scale(s, s);
+      drawDokidokiHeart(0, 0, 22, 1.0, true);
+      ctx.restore();
+    }
+
+    // Live floating danger gauge right above sandwich while moving under Adult's gaze!
+    if (dangerCharge > 0.04 && !sandwichTransition) {
+      ctx.save();
+      const shake = Math.sin(globalTime * 45) * 4 * dangerCharge;
+      ctx.translate(SANDWICH_X + shake, SANDWICH_BASE_Y - 175);
+      const sc = 1.15 + dangerCharge * 0.35;
+      ctx.scale(sc, sc);
+      drawDokidokiHeart(0, 0, 24, dangerCharge, true);
+      ctx.restore();
+    }
+  }
+
+  function drawStar(cx, cy, spikes, outerR, innerR) {
+    let rot = (Math.PI / 2) * 3;
+    const step = Math.PI / spikes;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - outerR);
+    for (let i = 0; i < spikes; i++) {
+      ctx.lineTo(cx + Math.cos(rot) * outerR, cy + Math.sin(rot) * outerR);
+      rot += step;
+      ctx.lineTo(cx + Math.cos(rot) * innerR, cy + Math.sin(rot) * innerR);
+      rot += step;
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // ==================== TOP PICTURE UI (Fixes #2 & #4) ====================
+  function drawTopPictureUI() {
+    // Subtle red screen-edge danger vignette when Dokidoki hearts >= 2 or dangerCharge rising!
+    const dangerIntensity = Math.max(dangerCharge * 0.75, dokidokiCount >= 2 ? 0.35 + Math.sin(globalTime * 10) * 0.15 : 0);
+    if (dangerIntensity > 0.05) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(229, 57, 53, ${dangerIntensity * 0.55})`;
+      ctx.lineWidth = 18;
+      ctx.strokeRect(9, 9, BASE_W - 18, BASE_H - 18);
+      ctx.restore();
+    }
+
+    // 1. Sound Toggle Button (Top-Left: x 14..74, y 12..88)
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 253, 245, 0.96)';
+    ctx.strokeStyle = '#8D6E63';
+    ctx.lineWidth = 3;
+    drawRoundedRect(14, 12, 60, 76, 18);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = soundEnabled ? '#5D4037' : '#B0BEC5';
+    ctx.beginPath();
+    ctx.moveTo(27, 44);
+    ctx.lineTo(37, 44);
+    ctx.lineTo(47, 34);
+    ctx.lineTo(47, 66);
+    ctx.lineTo(37, 56);
+    ctx.lineTo(27, 56);
+    ctx.closePath();
+    ctx.fill();
+
+    if (soundEnabled) {
+      ctx.strokeStyle = '#FF8F00';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(49, 50, 8, -0.7, 0.7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(49, 50, 14, -0.7, 0.7);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#E53935';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(52, 42); ctx.lineTo(64, 58);
+      ctx.moveTo(64, 42); ctx.lineTo(52, 58);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 2. Progressive Red Dokidoki Hearts Panel (Fix #4: x 84..266, y 12..88)
+    const panelAlert = dokidokiCount >= 2 || dangerCharge > 0.1;
+    ctx.save();
+    ctx.fillStyle = panelAlert ? 'rgba(255, 235, 238, 0.97)' : 'rgba(255, 253, 245, 0.96)';
+    ctx.strokeStyle = panelAlert ? '#E53935' : '#8D6E63';
+    ctx.lineWidth = panelAlert ? 4 : 3;
+    drawRoundedRect(84, 12, 182, 76, 18);
+    ctx.fill();
+    ctx.stroke();
+
+    for (let i = 0; i < 3; i++) {
+      const hx = 119 + i * 56;
+      const hy = 50;
+      let fillAmount = 0;
+      if (i < dokidokiCount) {
+        fillAmount = 1.0;
+      } else if (i === dokidokiCount) {
+        fillAmount = dangerCharge; // Live rising red level inside the next heart as player moves while watched!
+      }
+
+      ctx.save();
+      ctx.translate(hx, hy);
+      if (fillAmount > 0) {
+        const speed = 7 + dokidokiCount * 4 + dangerCharge * 10;
+        const beat = 1 + Math.sin(globalTime * speed + i) * (0.08 + fillAmount * 0.08) + dokidokiPulse * 0.22;
+        ctx.scale(beat, beat);
+      }
+      drawDokidokiHeart(0, 0, 19, fillAmount, fillAmount >= 1.0);
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // 3. LARGE VIVID Pulled Ingredients Collection Ribbon (Fix #2: x 276..1186, y 10..92)
+    const allTenCollected = collectedCounts.every(c => c > 0);
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 253, 245, 0.97)';
+    ctx.strokeStyle = allTenCollected ? '#FF8F00' : '#8D6E63';
+    ctx.lineWidth = allTenCollected ? 4.5 : 3.2;
+    drawRoundedRect(276, 10, 910, 82, 20);
+    ctx.fill();
+    ctx.stroke();
+
+    const slotW = 89;
+    for (let t = 0; t < 10; t++) {
+      const sx = 326 + t * slotW;
+      const sy = 45;
+      const cnt = collectedCounts[t];
+      const def = INGREDIENT_DEFS[t];
+      const pop = 1 + Math.sin(collectedFlash[t] * Math.PI) * 0.28;
+
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.scale(pop, pop);
+
+      // Richly colored medallion background when collected!
+      ctx.fillStyle = cnt > 0 ? def.bg : '#ECEFF1';
+      ctx.strokeStyle = cnt > 0 ? def.border : '#B0BEC5';
+      ctx.lineWidth = cnt > 0 ? 3.6 : 2.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 30, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Big, high-contrast food pictogram filling the medallion!
+      drawCollectionFoodIcon(t, 0, 0, 24, cnt > 0);
+      ctx.restore();
+
+      // Bright star pips underneath showing accumulated count!
+      if (cnt > 0) {
+        const pipCount = Math.min(cnt, 5);
+        for (let p = 0; p < pipCount; p++) {
+          const px = sx - ((pipCount - 1) * 4.8) + p * 9.6;
+          const py = 81;
+          ctx.fillStyle = cnt >= 6 ? '#E65100' : '#FFB300';
+          drawStar(px, py, 5, 5.2, 2.4);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  function buildHeartPath(size) {
+    ctx.beginPath();
+    ctx.moveTo(0, size * 0.88);
+    ctx.bezierCurveTo(-size * 1.35, size * 0.12, -size * 1.15, -size * 0.98, 0, -size * 0.36);
+    ctx.bezierCurveTo(size * 1.15, -size * 0.98, size * 1.35, size * 0.12, 0, size * 0.88);
+    ctx.closePath();
+  }
+
+  // Draws empty gray heart, partial rising bright-red danger fill, or full crimson beating Dokidoki heart!
+  function drawDokidokiHeart(x, y, size, fillRatio, showSweat) {
+    ctx.save();
+    ctx.translate(x, y);
+
+    // Base empty heart slot
+    buildHeartPath(size);
+    ctx.fillStyle = '#E0E0E0';
+    ctx.fill();
+
+    // Progressive vivid crimson fill rising from bottom to top!
+    if (fillRatio > 0.01) {
+      ctx.save();
+      buildHeartPath(size);
+      ctx.clip();
+      const totalH = size * 1.9;
+      const fillH = totalH * clamp(fillRatio, 0, 1);
+      const grad = ctx.createLinearGradient(0, -size, 0, size);
+      grad.addColorStop(0, '#FF1744');
+      grad.addColorStop(1, '#C62828');
+      ctx.fillStyle = grad;
+      ctx.fillRect(-size * 1.5, size * 0.92 - fillH, size * 3, fillH + 4);
+
+      // Gloss highlight on red heart
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.beginPath();
+      ctx.ellipse(-size * 0.42, -size * 0.36, size * 0.24, size * 0.14, -0.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Crisp outline
+    buildHeartPath(size);
+    ctx.strokeStyle = fillRatio > 0.05 ? '#B71C1C' : '#9E9E9E';
+    ctx.lineWidth = fillRatio >= 1 ? 2.8 : 2.2;
+    ctx.stroke();
+
+    if (showSweat) {
+      ctx.fillStyle = '#29B6F6';
+      ctx.strokeStyle = '#0277BD';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(size * 0.88, -size * 0.48, size * 0.34, 0, Math.PI);
+      ctx.lineTo(size * 0.88, -size * 1.1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // ==================== MAIN ANIMATION LOOP ====================
+  let lastTimestamp = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTimestamp) / 1000));
+    lastTimestamp = now;
+
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
