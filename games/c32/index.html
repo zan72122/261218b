@@ -1,0 +1,2626 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>&#9790;</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #050711;
+    touch-action: none;
+    overscroll-behavior: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  // Virtual coordinate space optimized for iPad Pro Landscape
+  const VW = 1280;
+  const VH = 900;
+  let dpr = 1;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = window.innerWidth;
+    const ch = window.innerHeight;
+    canvas.width = Math.floor(cw * dpr);
+    canvas.height = Math.floor(ch * dpr);
+    viewScale = Math.min(cw / VW, ch / VH);
+    viewOffsetX = (cw - VW * viewScale) * 0.5;
+    viewOffsetY = (ch - VH * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function toVirtual(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  // Safari-safe rounded rectangle helper
+  function rrect(c, x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.arcTo(x + w, y, x + w, y + h, rr);
+    c.arcTo(x + w, y + h, x, y + h, rr);
+    c.arcTo(x, y + h, x, y, rr);
+    c.arcTo(x, y, x + w, y, rr);
+    c.closePath();
+  }
+
+  function clamp(v, mn, mx) {
+    return v < mn ? mn : (v > mx ? mx : v);
+  }
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+  function lerpColor(hexA, hexB, t) {
+    const tt = clamp(t, 0, 1);
+    const a = parseInt(hexA.slice(1), 16);
+    const b = parseInt(hexB.slice(1), 16);
+    const ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
+    const br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
+    const rr = Math.round(lerp(ar, br, tt));
+    const rg = Math.round(lerp(ag, bg, tt));
+    const rb = Math.round(lerp(ab, bb, tt));
+    return `rgb(${rr},${rg},${rb})`;
+  }
+
+  // ---------------- Web Audio Synthesizer ----------------
+  let audioCtx = null;
+  let noiseBuffer = null;
+
+  function initAudio() {
+    try {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        audioCtx = new AC();
+        const len = audioCtx.sampleRate * 0.5;
+        noiseBuffer = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+        const data = noiseBuffer.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+          data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (audioCtx.sampleRate * 0.18));
+        }
+      }
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+    } catch (e) {}
+  }
+
+  function playTone(freq, endFreq, dur, type, vol, delay = 0) {
+    if (!audioCtx || audioCtx.state !== 'running') return;
+    try {
+      const now = audioCtx.currentTime + delay;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type || 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      if (endFreq && endFreq !== freq) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + dur);
+      }
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(vol, now + Math.min(0.02, dur * 0.25));
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    } catch (e) {}
+  }
+
+  function playRustle(vol = 0.06, filterFreq = 700, dur = 0.14) {
+    if (!audioCtx || audioCtx.state !== 'running' || !noiseBuffer) return;
+    try {
+      const now = audioCtx.currentTime;
+      const src = audioCtx.createBufferSource();
+      src.buffer = noiseBuffer;
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(filterFreq, now);
+      filter.Q.setValueAtTime(1.4, now);
+      const gain = audioCtx.createGain();
+      gain.gain.setValueAtTime(vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(audioCtx.destination);
+      src.start(now);
+      src.stop(now + dur);
+    } catch (e) {}
+  }
+
+  function sfxTick(isTock) {
+    playTone(isTock ? 520 : 660, isTock ? 380 : 480, 0.03, 'triangle', 0.018);
+  }
+  function sfxStep() {
+    playRustle(0.032, 420, 0.09);
+    playTone(130, 85, 0.06, 'sine', 0.022);
+  }
+  function sfxGrab() {
+    playRustle(0.05, 900, 0.1);
+    playTone(380, 590, 0.11, 'sine', 0.09);
+  }
+  function sfxDropFloor() {
+    playRustle(0.04, 500, 0.1);
+    playTone(210, 140, 0.09, 'sine', 0.06);
+  }
+  function sfxTuckIn() {
+    playRustle(0.11, 650, 0.22);
+    playTone(523.25, 523.25, 0.16, 'sine', 0.09, 0.0);
+    playTone(659.25, 659.25, 0.18, 'sine', 0.09, 0.07);
+    playTone(783.99, 783.99, 0.24, 'sine', 0.10, 0.14);
+    playTone(1046.5, 1174.6, 0.25, 'triangle', 0.06, 0.20);
+  }
+  function sfxChainStartle() {
+    playTone(540, 860, 0.09, 'sine', 0.07, 0.08);
+    playTone(860, 620, 0.11, 'triangle', 0.06, 0.16);
+  }
+  function sfxEyeGlow() {
+    playTone(370, 311, 0.34, 'triangle', 0.055, 0);
+    playTone(185, 155, 0.36, 'sine', 0.05, 0.02);
+  }
+  function sfxLamp() {
+    playTone(1200, 750, 0.035, 'square', 0.04, 0);
+    playTone(440, 440, 0.32, 'sine', 0.08, 0.03);
+    playTone(554.37, 554.37, 0.34, 'sine', 0.07, 0.06);
+    playTone(659.25, 659.25, 0.38, 'sine', 0.08, 0.09);
+    playTone(880, 880, 0.42, 'triangle', 0.05, 0.12);
+  }
+  function sfxEdgePeek() {
+    playTone(230, 155, 0.24, 'sawtooth', 0.045, 0);
+    playTone(165, 110, 0.28, 'sine', 0.08, 0.08);
+  }
+  function sfxStageChime() {
+    playTone(392.0, 392.0, 0.45, 'sine', 0.09, 0);
+    playTone(293.66, 293.66, 0.6, 'sine', 0.09, 0.26);
+  }
+  function sfxMorning() {
+    const notes = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+    notes.forEach((n, idx) => {
+      playTone(n, n, 0.45, 'sine', 0.085, idx * 0.13);
+      playTone(n * 1.5, n * 1.5, 0.35, 'triangle', 0.03, idx * 0.13 + 0.03);
+    });
+    // Cheerful bird chirps
+    playTone(1600, 2250, 0.09, 'sine', 0.05, 0.95);
+    playTone(1750, 2400, 0.11, 'sine', 0.05, 1.09);
+  }
+  function sfxGiggle() {
+    playTone(680, 880, 0.08, 'sine', 0.06, 0);
+    playTone(740, 960, 0.09, 'sine', 0.06, 0.1);
+  }
+
+  // ---------------- Species Definitions (6 Species >= 5) ----------------
+  // 0: クマ (Bear), 1: うさぎ (Rabbit), 2: ぞう (Elephant), 3: ねこ (Cat), 4: たぬき (Tanuki), 5: いぬ (Dog)
+  const SPECIES = [
+    { id: 0, main: '#8e5a3b', sub: '#d8b38c', dark: '#54321d', earInner: '#cfa07a', paw: '#6b4128' }, // Bear
+    { id: 1, main: '#e5cdd6', sub: '#fff5f8', dark: '#9e7b88', earInner: '#f2a2b8', paw: '#cfb2bd' }, // Rabbit
+    { id: 2, main: '#7b92ad', sub: '#b9cadb', dark: '#495a70', earInner: '#c8a8c8', paw: '#627791' }, // Elephant
+    { id: 3, main: '#554d6e', sub: '#d2cae3', dark: '#312b42', earInner: '#d495b2', paw: '#413a57' }, // Cat
+    { id: 4, main: '#8c6f52', sub: '#dbc7b2', dark: '#3d2c1e', earInner: '#bfa184', paw: '#4a3626' }, // Tanuki
+    { id: 5, main: '#c9965b', sub: '#f0dab8', dark: '#593b22', earInner: '#6e492a', paw: '#a37540' }  // Dog
+  ];
+
+  // ---------------- Static Scene Elements ----------------
+  // 48 Stars in the window sky (>= 40)
+  const SKY_STARS = [];
+  for (let i = 0; i < 48; i++) {
+    SKY_STARS.push({
+      x: 366 + ((i * 79 + (i % 7) * 23) % 388),
+      y: 68 + ((i * 53 + (i % 5) * 31) % 215),
+      r: 1.1 + (i % 4) * 0.55,
+      phase: i * 0.73,
+      speed: 1.4 + (i % 5) * 0.45,
+      tint: i % 3 === 0 ? '#fff6c4' : (i % 3 === 1 ? '#dcebff' : '#ffffff')
+    });
+  }
+
+  // Ambient floating dust motes
+  const MOTES = [];
+  for (let i = 0; i < 24; i++) {
+    MOTES.push({
+      x: Math.random() * VW,
+      y: Math.random() * (VH - 120),
+      r: 1.2 + Math.random() * 2.0,
+      vx: (Math.random() - 0.5) * 10,
+      vy: -4 - Math.random() * 8,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+
+  // Picture books on shelf (8 spines)
+  const BOOK_COLORS = ['#c95b63', '#5386b8', '#6aa36f', '#d9a44c', '#8b68a8', '#cf784e', '#4c9ca1', '#b85d8e'];
+
+  // ---------------- Dynamic Game State ----------------
+  const MAX_FOOTPRINTS = 30;
+  const MAX_PLUSHIES = 8;
+  const FUTON_ZONE = { x: 58, y: 455, w: 348, h: 295 };
+  const LAMP_POS = { x: 472, y: 278, hitR: 92 };
+  const REPLAY_BTN = { x: 1185, y: 74, r: 46 };
+
+  let gameTime = 0;
+  let clockProgress = 0;       // 0.0 (12:00 Midnight) -> 1.0 (6:00 Morning)
+  let targetClockMin = 0;      // Pushed forward by 10-plushie milestones
+  let stage = 0;               // 0: 真夜中, 1: 深夜, 2: 明け方前, 3: 朝
+  let returnedCount = 0;
+  let starCount = 0;
+  let collection = [];         // Array of species IDs
+  let footprints = [];         // Circular buffer max 30
+  let plushies = [];
+  let flyingStars = [];
+  let particles = [];
+  let chainArcs = [];
+  let dreamBubbles = [];
+
+  let futonLift = 0;
+  let futonPuff = 0;
+  let clockPulse = 0;
+  let lampFlash = 0;
+  let lampWave = -1;
+  let lampPull = 0;
+  let lampCooldown = 0;
+  let morningTimer = 0;
+  let tickAccum = 0;
+  let tickParity = false;
+  let hasInteracted = false;
+  let hasDraggedOnce = false;
+  let nextPlushId = 1;
+
+  const activeDrags = new Map(); // pointerId -> plushie
+
+  function getTargetPlushieCount(st) {
+    if (st === 0) return 4; // Always >= 3
+    if (st === 1) return 6;
+    if (st === 2) return 8;
+    return 8;
+  }
+
+  function pickNextSpecies() {
+    // Ensure all 5+ species appear in balanced variety
+    const counts = [0, 0, 0, 0, 0, 0];
+    for (const p of plushies) counts[p.species]++;
+    let minC = Infinity;
+    for (let s = 0; s < SPECIES.length; s++) {
+      if (counts[s] < minC) minC = counts[s];
+    }
+    const candidates = [];
+    for (let s = 0; s < SPECIES.length; s++) {
+      if (counts[s] === minC) candidates.push(s);
+    }
+    return candidates[Math.floor(Math.random() * candidates.length)];
+  }
+
+  function pickLaneY() {
+    const lanes = [492, 542, 592, 642, 692, 742, 518, 668];
+    // Pick lane furthest from existing emerging/near-bed plushies
+    let bestY = lanes[Math.floor(Math.random() * lanes.length)];
+    let bestScore = -1;
+    for (const ly of lanes) {
+      let minDist = 999;
+      for (const p of plushies) {
+        if (p.x < 620) {
+          minDist = Math.min(minDist, Math.abs(p.y - ly));
+        }
+      }
+      const jitter = Math.random() * 18;
+      if (minDist + jitter > bestScore) {
+        bestScore = minDist + jitter;
+        bestY = ly;
+      }
+    }
+    return clamp(bestY + (Math.random() * 20 - 10), 482, 760);
+  }
+
+  function createPlushie(initialSpread = false) {
+    const sp = pickNextSpecies();
+    const laneY = pickLaneY();
+    const startX = initialSpread ? (430 + Math.random() * 250) : (385 + Math.random() * 25);
+    return {
+      id: nextPlushId++,
+      species: sp,
+      x: startX,
+      y: laneY,
+      homeY: laneY,
+      vx: 0,
+      vy: 0,
+      state: initialSpread ? 'creeping' : 'emerging',
+      emergeTimer: initialSpread ? 0 : 0.45,
+      stepTimer: 0.35 + Math.random() * 0.9,
+      stepBurst: 0,
+      stepSpeed: 0,
+      stepLeg: Math.random() < 0.5 ? 1 : -1,
+      eerieCharge: initialSpread ? Math.random() * 0.25 : 0,
+      eyesGlowing: false,
+      slowTimer: 0,
+      startleTimer: 0,
+      startleFromX: startX,
+      startleToX: startX,
+      peekTimer: 0,
+      tuckTimer: 0,
+      returnStartX: startX,
+      returnStartY: laneY,
+      returnTargetX: 250,
+      returnTargetY: laneY,
+      returnProg: 0,
+      tilt: 0,
+      squash: 0,
+      breathPhase: Math.random() * Math.PI * 2,
+      fpAccum: 0,
+      pointerId: null,
+      sleepSlot: 0
+    };
+  }
+
+  function addFootprint(x, y, speciesId, legSide) {
+    const sp = SPECIES[speciesId];
+    footprints.push({
+      x: x - 12,
+      y: y + 36 + legSide * 7,
+      angle: (Math.random() - 0.5) * 0.35 + legSide * 0.12,
+      color: sp.paw,
+      born: gameTime
+    });
+    if (footprints.length > MAX_FOOTPRINTS) {
+      footprints.shift();
+    }
+  }
+
+  function spawnParticles(x, y, color, count, speed = 110, kind = 'circle') {
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
+      const spd = speed * (0.45 + Math.random() * 0.75);
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 25,
+        r: 3.5 + Math.random() * 4.5,
+        color,
+        life: 0,
+        maxLife: 0.45 + Math.random() * 0.35,
+        kind
+      });
+    }
+  }
+
+  function resetToMidnight() {
+    clockProgress = 0;
+    targetClockMin = 0;
+    stage = 0;
+    returnedCount = 0;
+    starCount = 0;
+    collection = [];
+    footprints = [];
+    plushies = [];
+    flyingStars = [];
+    particles = [];
+    chainArcs = [];
+    dreamBubbles = [];
+    morningTimer = 0;
+    lampFlash = 0.6;
+    lampWave = -1;
+    activeDrags.clear();
+
+    const count = getTargetPlushieCount(0);
+    for (let i = 0; i < count; i++) {
+      plushies.push(createPlushie(true));
+    }
+    sfxStageChime();
+  }
+
+  // Initialize game immediately so world moves even when untouched
+  for (let i = 0; i < getTargetPlushieCount(0); i++) {
+    plushies.push(createPlushie(true));
+  }
+
+  // ---------------- Core Gameplay Actions ----------------
+  function enterMorning() {
+    if (stage === 3) return;
+    stage = 3;
+    clockProgress = 1;
+    clockPulse = 1;
+    morningTimer = 0;
+    activeDrags.clear();
+    sfxMorning();
+
+    // Ensure 8 plushies representing all species gather in the futon to sleep
+    while (plushies.length < MAX_PLUSHIES) {
+      plushies.push(createPlushie(false));
+    }
+    plushies.forEach((p, idx) => {
+      p.pointerId = null;
+      p.eyesGlowing = false;
+      p.eerieCharge = 0;
+      p.slowTimer = 0;
+      p.startleTimer = 0;
+      p.sleepSlot = idx;
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      p.returnStartX = p.x;
+      p.returnStartY = p.y;
+      p.returnTargetX = 165 + col * 115 + (row % 2) * 14;
+      p.returnTargetY = 492 + row * 64;
+      p.returnProg = 0;
+      p.state = 'going_to_sleep';
+    });
+  }
+
+  function triggerChainStartle(originX, originY, excludedPlush) {
+    let nearest = null;
+    let bestDist = Infinity;
+    for (const p of plushies) {
+      if (p === excludedPlush) continue;
+      if (p.state !== 'creeping' && p.state !== 'emerging') continue;
+      const d = Math.hypot(p.x - 420, p.y - originY);
+      if (d < bestDist) {
+        bestDist = d;
+        nearest = p;
+      }
+    }
+    if (!nearest) return;
+
+    nearest.startleTimer = 0.95;
+    nearest.startleFromX = nearest.x;
+    nearest.startleToX = Math.max(398, nearest.x - 115);
+    nearest.eyesGlowing = false;
+    nearest.eerieCharge = Math.max(0, nearest.eerieCharge - 0.55);
+    nearest.squash = 0.34;
+    chainArcs.push({
+      x1: 375,
+      y1: clamp(originY, 480, 730),
+      x2: nearest.x,
+      y2: nearest.y - 20,
+      life: 0,
+      maxLife: 0.48
+    });
+    spawnParticles(nearest.x, nearest.y - 38, '#fff2a6', 7, 90, 'star');
+    sfxChainStartle();
+  }
+
+  function tuckPlushieIn(p, byPlayer) {
+    p.pointerId = null;
+    p.eyesGlowing = false;
+    p.eerieCharge = 0;
+    p.slowTimer = 0;
+    p.vx = 0;
+    p.vy = 0;
+    futonPuff = 1.0;
+
+    if (byPlayer) {
+      p.state = 'tucked';
+      p.tuckTimer = 0.55;
+      p.x = clamp(p.x, 220, 355);
+      p.y = clamp(p.y, 485, 725);
+
+      returnedCount++;
+      collection.push(p.species);
+
+      // Fly a golden star to the Star Tray
+      const targetStarIdx = Math.min(starCount, 28);
+      const tx = 86 + (targetStarIdx % 10) * 22;
+      const ty = 46 + Math.floor(targetStarIdx / 10) * 14;
+      flyingStars.push({
+        x: p.x,
+        y: p.y - 20,
+        sx: p.x,
+        sy: p.y - 20,
+        tx,
+        ty,
+        prog: 0,
+        losing: false
+      });
+      starCount++;
+
+      spawnParticles(p.x, p.y, '#ffe580', 12, 140, 'star');
+      sfxTuckIn();
+
+      // Chain reaction: nearby 1 plushie gets startled and backs up
+      triggerChainStartle(p.x, p.y, p);
+
+      // Accumulation progression: every 10 returned advances stage
+      clockProgress = Math.min(1, clockProgress + 0.01);
+      if (returnedCount >= 30) {
+        targetClockMin = 1.0;
+      } else if (returnedCount >= 20) {
+        if (targetClockMin < 0.60) {
+          targetClockMin = 0.60;
+          clockPulse = 1;
+          sfxStageChime();
+        }
+      } else if (returnedCount >= 10) {
+        if (targetClockMin < 0.30) {
+          targetClockMin = 0.30;
+          clockPulse = 1;
+          sfxStageChime();
+        }
+      }
+    } else {
+      // Auto-return from screen edge
+      p.state = 'returning';
+      p.returnStartX = p.x;
+      p.returnStartY = p.y;
+      p.returnTargetX = 295;
+      p.returnTargetY = clamp(p.homeY, 490, 730);
+      p.returnProg = 0;
+    }
+  }
+
+  function activateLamp() {
+    if (lampCooldown > 0) return;
+    lampCooldown = 0.45;
+    lampPull = 1.0;
+    lampFlash = 1.0;
+    lampWave = 0;
+    sfxLamp();
+
+    for (const p of plushies) {
+      if (p.state === 'creeping' || p.state === 'emerging') {
+        if (p.eyesGlowing || p.eerieCharge > 0.45) {
+          p.eyesGlowing = false;
+          p.eerieCharge = 0;
+          p.slowTimer = 5.2;
+          p.squash = 0.24;
+          spawnParticles(p.x, p.y - 25, '#ffd966', 10, 105, 'star');
+        } else {
+          p.eerieCharge = Math.max(0, p.eerieCharge - 0.35);
+          p.slowTimer = Math.max(p.slowTimer, 2.4);
+        }
+      }
+    }
+  }
+
+  // ---------------- Input Handling (Touch & Pointer) ----------------
+  function onPointerDown(e) {
+    e.preventDefault();
+    initAudio();
+    hasInteracted = true;
+    const pt = toVirtual(e.clientX, e.clientY);
+
+    // Morning interactions
+    if (stage === 3) {
+      if (morningTimer > 2.8 && Math.hypot(pt.x - REPLAY_BTN.x, pt.y - REPLAY_BTN.y) <= REPLAY_BTN.r + 16) {
+        resetToMidnight();
+        return;
+      }
+      if (Math.hypot(pt.x - LAMP_POS.x, pt.y - LAMP_POS.y) <= LAMP_POS.hitR) {
+        lampPull = 1.0;
+        lampFlash = 0.5;
+        sfxLamp();
+        return;
+      }
+      for (let i = plushies.length - 1; i >= 0; i--) {
+        const p = plushies[i];
+        if (Math.hypot(pt.x - p.x, pt.y - p.y) <= 72) {
+          p.squash = 0.32;
+          sfxGiggle();
+          spawnParticles(p.x, p.y - 25, '#ffadc6', 8, 85, 'star');
+          break;
+        }
+      }
+      return;
+    }
+
+    // Check Lamp tap first
+    if (Math.hypot(pt.x - LAMP_POS.x, pt.y - LAMP_POS.y) <= LAMP_POS.hitR) {
+      activateLamp();
+      return;
+    }
+
+    // Check Plushies (front-most first by Y coordinate)
+    let hit = null;
+    let bestScore = Infinity;
+    const sorted = [...plushies].sort((a, b) => b.y - a.y);
+    for (const p of sorted) {
+      if (p.state !== 'creeping' && p.state !== 'emerging' && p.state !== 'edge_peek') continue;
+      const dist = Math.hypot(pt.x - p.x, pt.y - (p.y - 6));
+      if (dist <= 84 && dist < bestScore) {
+        bestScore = dist;
+        hit = p;
+      }
+    }
+
+    if (hit) {
+      hasDraggedOnce = true;
+      hit.state = 'dragged';
+      hit.pointerId = e.pointerId;
+      hit.startleTimer = 0;
+      hit.peekTimer = 0;
+      hit.squash = -0.22;
+      hit.vx = 0;
+      hit.vy = 0;
+      hit.x = clamp(pt.x, 100, 1220);
+      hit.y = clamp(pt.y, 220, 820);
+      activeDrags.set(e.pointerId, hit);
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch (err) {}
+      sfxGrab();
+    }
+  }
+
+  function onPointerMove(e) {
+    if (!activeDrags.has(e.pointerId)) return;
+    e.preventDefault();
+    const p = activeDrags.get(e.pointerId);
+    if (!p || p.state !== 'dragged') {
+      activeDrags.delete(e.pointerId);
+      return;
+    }
+    const pt = toVirtual(e.clientX, e.clientY);
+    const nx = clamp(pt.x, 90, 1230);
+    const ny = clamp(pt.y, 210, 825);
+    p.vx = (nx - p.x) * 28;
+    p.vy = (ny - p.y) * 28;
+    p.x = nx;
+    p.y = ny;
+  }
+
+  function onPointerUp(e) {
+    if (!activeDrags.has(e.pointerId)) return;
+    e.preventDefault();
+    const p = activeDrags.get(e.pointerId);
+    activeDrags.delete(e.pointerId);
+    try {
+      canvas.releasePointerCapture(e.pointerId);
+    } catch (err) {}
+    if (!p || p.state !== 'dragged') return;
+
+    const inFutonBox = (p.x < 465 && p.y > 335 && p.y < 805);
+    const flickedToFuton = (p.x < 680 && p.vx < -380 && p.y > 310 && p.y < 830);
+
+    if (inFutonBox || flickedToFuton) {
+      tuckPlushieIn(p, true);
+    } else {
+      p.state = 'creeping';
+      p.pointerId = null;
+      p.x = clamp(p.x, 405, 1170);
+      p.y = clamp(p.y, 475, 765);
+      p.squash = 0.25;
+      p.stepTimer = 0.45 + Math.random() * 0.5;
+      sfxDropFloor();
+    }
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown, { passive: false });
+  canvas.addEventListener('pointermove', onPointerMove, { passive: false });
+  canvas.addEventListener('pointerup', onPointerUp, { passive: false });
+  canvas.addEventListener('pointercancel', onPointerUp, { passive: false });
+  window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  // ---------------- Update Loop ----------------
+  function update(dt) {
+    gameTime += dt;
+
+    // Gentle clock tick every 1.0s while night
+    if (stage < 3) {
+      tickAccum += dt;
+      if (tickAccum >= 1.0) {
+        tickAccum -= 1.0;
+        tickParity = !tickParity;
+        sfxTick(tickParity);
+      }
+    }
+
+    // Advance time passively and smoothly catch up to accumulation milestones
+    if (stage < 3) {
+      clockProgress += dt / 115; // Full passive night ~115s
+      if (clockProgress < targetClockMin) {
+        clockProgress = Math.min(targetClockMin, clockProgress + dt * 0.45);
+      }
+      const prevStage = stage;
+      if (clockProgress >= 1.0) {
+        enterMorning();
+      } else if (clockProgress >= 0.58) {
+        stage = 2; // 明け方前
+      } else if (clockProgress >= 0.28) {
+        stage = 1; // 深夜
+      } else {
+        stage = 0; // 真夜中
+      }
+      if (stage !== prevStage && stage < 3) {
+        clockPulse = 1.0;
+        sfxStageChime();
+      }
+    } else {
+      morningTimer += dt;
+    }
+
+    // Spawn plushies up to stage target count (always >= 3, max 8)
+    if (stage < 3) {
+      const targetCount = Math.min(MAX_PLUSHIES, getTargetPlushieCount(stage));
+      while (plushies.length < targetCount) {
+        plushies.push(createPlushie(false));
+      }
+    }
+
+    // Lamp animations
+    if (lampCooldown > 0) lampCooldown = Math.max(0, lampCooldown - dt);
+    if (lampFlash > 0) lampFlash = Math.max(0, lampFlash - dt * 1.4);
+    if (lampPull > 0) lampPull = Math.max(0, lampPull - dt * 3.5);
+    if (lampWave >= 0) {
+      lampWave += dt * 1550;
+      if (lampWave > 1400) lampWave = -1;
+    }
+    if (clockPulse > 0) clockPulse = Math.max(0, clockPulse - dt * 1.3);
+    if (futonPuff > 0) futonPuff = Math.max(0, futonPuff - dt * 2.4);
+
+    // Futon pocket lift feedback when dragging near bed
+    let wantLift = 0;
+    for (const p of plushies) {
+      if (p.state === 'dragged') {
+        wantLift = Math.max(wantLift, p.x < 540 ? 1.0 : 0.45);
+      } else if (p.state === 'tucked' || p.state === 'emerging') {
+        wantLift = Math.max(wantLift, 0.55);
+      }
+    }
+    futonLift = lerp(futonLift, wantLift, Math.min(1, dt * 10));
+
+    // Base creep speed scales with stage
+    const stageBaseSpeed = stage === 0 ? 44 : (stage === 1 ? 66 : 86);
+
+    // Update each plushie
+    for (let i = plushies.length - 1; i >= 0; i--) {
+      const p = plushies[i];
+      p.breathPhase += dt * (p.eyesGlowing ? 6.5 : 2.6);
+      p.squash = lerp(p.squash, 0, Math.min(1, dt * 9));
+
+      if (p.state === 'emerging') {
+        p.emergeTimer -= dt;
+        p.x += dt * 52;
+        if (p.emergeTimer <= 0) {
+          p.state = 'creeping';
+        }
+      } else if (p.state === 'creeping') {
+        if (p.slowTimer > 0) {
+          p.slowTimer = Math.max(0, p.slowTimer - dt);
+        }
+
+        // Startled backward hop from chain reaction
+        if (p.startleTimer > 0) {
+          p.startleTimer = Math.max(0, p.startleTimer - dt);
+          const t = 1 - (p.startleTimer / 0.95);
+          const ease = 1 - Math.pow(1 - clamp(t * 1.6, 0, 1), 3);
+          p.x = lerp(p.startleFromX, p.startleToX, ease);
+          p.tilt = Math.sin(t * Math.PI * 4) * 0.16;
+          continue;
+        }
+
+        // Eerie eye-glow buildup
+        if (!p.eyesGlowing && p.slowTimer <= 0) {
+          const distFactor = clamp((p.x - 420) / 760, 0, 1);
+          let chargeRate = 0.022 + distFactor * 0.045;
+          if (stage === 1) chargeRate = 0.048 + distFactor * 0.075;
+          if (stage === 2) chargeRate = 0.145 + distFactor * 0.13;
+          p.eerieCharge += chargeRate * dt;
+          if (p.eerieCharge >= 1.0) {
+            p.eerieCharge = 1.0;
+            p.eyesGlowing = true;
+            p.stepTimer = 0.05;
+            sfxEyeGlow();
+          }
+        }
+
+        // Eerie jerky stop-and-go toy movement
+        if (p.stepBurst > 0) {
+          p.stepBurst -= dt;
+          let spd = p.stepSpeed;
+          if (p.eyesGlowing) spd *= 2.15;
+          if (p.slowTimer > 0) spd *= 0.45;
+          const dx = spd * dt;
+          p.x += dx;
+          p.fpAccum += dx;
+          p.tilt = lerp(p.tilt, p.stepLeg * (p.eyesGlowing ? 0.17 : 0.11), Math.min(1, dt * 16));
+
+          if (p.fpAccum >= 46) {
+            p.fpAccum = 0;
+            p.stepLeg *= -1;
+            addFootprint(p.x, p.y, p.species, p.stepLeg);
+          }
+
+          if (p.stepBurst <= 0) {
+            const pauseMin = p.eyesGlowing ? 0.12 : (stage === 0 ? 0.65 : 0.42);
+            const pauseVar = p.eyesGlowing ? 0.18 : (stage === 0 ? 0.75 : 0.48);
+            p.stepTimer = pauseMin + Math.random() * pauseVar;
+          }
+        } else {
+          p.tilt = lerp(p.tilt, p.eerieCharge > 0.72 ? 0.12 : 0, Math.min(1, dt * 8));
+          p.stepTimer -= dt;
+          if (p.stepTimer <= 0) {
+            p.stepBurst = p.eyesGlowing ? (0.28 + Math.random() * 0.22) : (0.34 + Math.random() * 0.28);
+            p.stepSpeed = stageBaseSpeed * (0.85 + Math.random() * 0.35);
+            p.stepLeg *= -1;
+            addFootprint(p.x, p.y, p.species, p.stepLeg);
+            sfxStep();
+          }
+        }
+
+        // Reached screen edge fail-safe: pop 1 star & auto-return to futon
+        if (p.x >= 1205) {
+          p.x = 1205;
+          p.state = 'edge_peek';
+          p.peekTimer = 0.75;
+          p.squash = -0.25;
+          sfxEdgePeek();
+
+          if (starCount > 0) {
+            starCount--;
+            const lostIdx = Math.min(starCount, 28);
+            const lx = 86 + (lostIdx % 10) * 22;
+            const ly = 46 + Math.floor(lostIdx / 10) * 14;
+            flyingStars.push({
+              x: lx,
+              y: ly,
+              sx: lx,
+              sy: ly,
+              tx: lx + (Math.random() * 60 - 30),
+              ty: ly + 95,
+              prog: 0,
+              losing: true
+            });
+            spawnParticles(lx, ly, '#ff7b6b', 9, 95, 'star');
+          }
+        }
+      } else if (p.state === 'dragged') {
+        p.tilt = clamp(p.vx * 0.0005, -0.35, 0.35);
+        p.vx *= 0.85;
+        p.vy *= 0.85;
+      } else if (p.state === 'edge_peek') {
+        p.peekTimer -= dt;
+        p.tilt = Math.sin(gameTime * 26) * 0.2;
+        if (p.peekTimer <= 0) {
+          tuckPlushieIn(p, false);
+        }
+      } else if (p.state === 'returning') {
+        p.returnProg += dt * 1.95;
+        const t = clamp(p.returnProg, 0, 1);
+        const arc = Math.sin(t * Math.PI) * 115;
+        p.x = lerp(p.returnStartX, p.returnTargetX, t);
+        p.y = lerp(p.returnStartY, p.returnTargetY, t) - arc;
+        p.tilt = -0.25 * (1 - t);
+        if (t >= 1) {
+          p.state = 'tucked';
+          p.tuckTimer = 0.5;
+          futonPuff = 0.7;
+          playRustle(0.07, 600, 0.16);
+        }
+      } else if (p.state === 'tucked') {
+        p.tuckTimer -= dt;
+        p.tilt = 0;
+        if (p.tuckTimer <= 0 && stage < 3) {
+          const targetCount = Math.min(MAX_PLUSHIES, getTargetPlushieCount(stage));
+          if (plushies.length <= targetCount) {
+            // Re-emerge as a new sneaky plushie from under the futon
+            p.species = pickNextSpecies();
+            p.homeY = pickLaneY();
+            p.y = p.homeY;
+            p.x = 382;
+            p.state = 'emerging';
+            p.emergeTimer = 0.45;
+            p.eyesGlowing = false;
+            p.eerieCharge = 0;
+            p.slowTimer = 0;
+            p.stepTimer = 0.5 + Math.random() * 0.6;
+          } else {
+            plushies.splice(i, 1);
+          }
+        }
+      } else if (p.state === 'going_to_sleep') {
+        p.returnProg += dt * 1.25;
+        const t = clamp(p.returnProg, 0, 1);
+        const ease = 1 - Math.pow(1 - t, 3);
+        const arc = Math.sin(t * Math.PI) * 55;
+        p.x = lerp(p.returnStartX, p.returnTargetX, ease);
+        p.y = lerp(p.returnStartY, p.returnTargetY, ease) - arc;
+        p.tilt = 0;
+        if (t >= 1) {
+          p.state = 'sleeping';
+          p.x = p.returnTargetX;
+          p.y = p.returnTargetY;
+          futonPuff = 0.5;
+        }
+      } else if (p.state === 'sleeping') {
+        p.tilt = Math.sin(p.breathPhase * 0.6) * 0.04;
+        if (Math.random() < dt * 0.45 && dreamBubbles.length < 18) {
+          dreamBubbles.push({
+            x: p.x + (Math.random() * 20 - 10),
+            y: p.y - 34,
+            r: 5 + Math.random() * 9,
+            vy: -22 - Math.random() * 16,
+            phase: Math.random() * Math.PI * 2,
+            life: 0,
+            maxLife: 2.6 + Math.random() * 1.2,
+            icon: Math.random() < 0.5 ? 'star' : 'moon'
+          });
+        }
+      }
+    }
+
+    // Update flying stars
+    for (let i = flyingStars.length - 1; i >= 0; i--) {
+      const fs = flyingStars[i];
+      fs.prog += dt * (fs.losing ? 1.8 : 1.75);
+      const t = clamp(fs.prog, 0, 1);
+      const arc = fs.losing ? -Math.sin(t * Math.PI) * 30 : Math.sin(t * Math.PI) * 95;
+      fs.x = lerp(fs.sx, fs.tx, t);
+      fs.y = lerp(fs.sy, fs.ty, t) - arc;
+      if (t >= 1) {
+        if (!fs.losing) {
+          spawnParticles(fs.tx, fs.ty, '#ffe875', 6, 65, 'star');
+        }
+        flyingStars.splice(i, 1);
+      }
+    }
+
+    // Update particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const pt = particles[i];
+      pt.life += dt;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vy += 120 * dt;
+      if (pt.life >= pt.maxLife) particles.splice(i, 1);
+    }
+
+    // Update chain reaction arcs
+    for (let i = chainArcs.length - 1; i >= 0; i--) {
+      chainArcs[i].life += dt;
+      if (chainArcs[i].life >= chainArcs[i].maxLife) chainArcs.splice(i, 1);
+    }
+
+    // Update dream bubbles
+    for (let i = dreamBubbles.length - 1; i >= 0; i--) {
+      const b = dreamBubbles[i];
+      b.life += dt;
+      b.y += b.vy * dt;
+      b.x += Math.sin(gameTime * 2 + b.phase) * 14 * dt;
+      if (b.life >= b.maxLife) dreamBubbles.splice(i, 1);
+    }
+
+    // Update ambient dust motes
+    for (const m of MOTES) {
+      m.x += (m.vx + Math.sin(gameTime + m.phase) * 6) * dt;
+      m.y += m.vy * dt;
+      if (m.y < -10) {
+        m.y = VH - 100;
+        m.x = Math.random() * VW;
+      }
+      if (m.x < 0) m.x += VW;
+      if (m.x > VW) m.x -= VW;
+    }
+  }
+
+  // ---------------- Drawing Helpers ----------------
+  function drawStarShape(c, cx, cy, spikes, outerR, innerR, rot = -Math.PI / 2) {
+    c.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = rot + (i * Math.PI) / spikes;
+      const x = cx + Math.cos(a) * r;
+      const y = cy + Math.sin(a) * r;
+      if (i === 0) c.moveTo(x, y);
+      else c.lineTo(x, y);
+    }
+    c.closePath();
+  }
+
+  function getAtmosphere(cp) {
+    // Smoothly blend across the 4 stages:
+    // 0.00..0.28 Midnight | 0.28..0.58 Late Night | 0.58..0.92 Pre-dawn | 0.92..1.00 Morning Sunrise
+    let skyTop, skyBot, starAlpha, darkColor, darkAlpha, sunRise, moonY;
+    if (cp < 0.28) {
+      const t = cp / 0.28;
+      skyTop = lerpColor('#040714', '#0b0d24', t);
+      skyBot = lerpColor('#0e1736', '#1b1a44', t);
+      starAlpha = 0.95;
+      darkColor = '6, 10, 28';
+      darkAlpha = lerp(0.56, 0.50, t);
+      sunRise = 0;
+      moonY = lerp(125, 155, t);
+    } else if (cp < 0.58) {
+      const t = (cp - 0.28) / 0.30;
+      skyTop = lerpColor('#0b0d24', '#1a153b', t);
+      skyBot = lerpColor('#1b1a44', '#46234d', t);
+      starAlpha = lerp(0.92, 0.72, t);
+      darkColor = '14, 11, 34';
+      darkAlpha = lerp(0.50, 0.43, t);
+      sunRise = 0;
+      moonY = lerp(155, 200, t);
+    } else if (cp < 0.92) {
+      const t = (cp - 0.58) / 0.34;
+      skyTop = lerpColor('#1a153b', '#352b63', t);
+      skyBot = lerpColor('#46234d', '#9e4c58', t);
+      starAlpha = lerp(0.72, 0.28, t);
+      darkColor = '24, 14, 38';
+      darkAlpha = lerp(0.43, 0.30, t);
+      sunRise = t * 0.25;
+      moonY = lerp(200, 275, t);
+    } else {
+      const t = clamp((cp - 0.92) / 0.08, 0, 1);
+      skyTop = lerpColor('#352b63', '#6bc5f8', t);
+      skyBot = lerpColor('#9e4c58', '#ffe396', t);
+      starAlpha = lerp(0.28, 0, t);
+      darkColor = '25, 18, 35';
+      darkAlpha = lerp(0.30, 0.0, t);
+      sunRise = lerp(0.25, 1.0, t);
+      moonY = lerp(275, 340, t);
+    }
+    return { skyTop, skyBot, starAlpha, darkColor, darkAlpha, sunRise, moonY };
+  }
+
+  // ---------------- Room & Props Drawing (20+ items) ----------------
+  function drawBackgroundAndRoom(atm) {
+    // Full-bleed wall & floor extending outside virtual bounds
+    const bleed = 600;
+    const wallGrad = ctx.createLinearGradient(0, 0, 0, 430);
+    wallGrad.addColorStop(0, '#363c5c');
+    wallGrad.addColorStop(1, '#494f73');
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(-bleed, -bleed, VW + bleed * 2, 430 + bleed);
+
+    // Subtle wallpaper vertical stripes
+    ctx.fillStyle = 'rgba(255,255,255,0.03)';
+    for (let x = -200; x < VW + 200; x += 48) {
+      ctx.fillRect(x, -200, 18, 630);
+    }
+
+    // Wooden Baseboard
+    ctx.fillStyle = '#2d2320';
+    ctx.fillRect(-bleed, 416, VW + bleed * 2, 20);
+    ctx.fillStyle = '#4a3a34';
+    ctx.fillRect(-bleed, 416, VW + bleed * 2, 4);
+
+    // Floorboards
+    const floorGrad = ctx.createLinearGradient(0, 436, 0, VH + 200);
+    floorGrad.addColorStop(0, '#594132');
+    floorGrad.addColorStop(1, '#3e2c21');
+    ctx.fillStyle = floorGrad;
+    ctx.fillRect(-bleed, 436, VW + bleed * 2, VH - 436 + bleed);
+
+    // Floor plank lines
+    ctx.strokeStyle = 'rgba(25, 15, 10, 0.35)';
+    ctx.lineWidth = 2;
+    for (let y = 468; y < VH + 100; y += 52) {
+      ctx.beginPath();
+      ctx.moveTo(-bleed, y);
+      ctx.lineTo(VW + bleed, y);
+      ctx.stroke();
+    }
+    for (let row = 0; row < 10; row++) {
+      const y1 = 436 + row * 52;
+      const offset = (row % 2) * 110;
+      for (let x = -200 + offset; x < VW + 200; x += 220) {
+        ctx.beginPath();
+        ctx.moveTo(x, y1);
+        ctx.lineTo(x - 18, y1 + 52);
+        ctx.stroke();
+      }
+    }
+
+    // Right-edge eerie doorway threshold shadow
+    const edgeGrad = ctx.createLinearGradient(1155, 0, 1285, 0);
+    edgeGrad.addColorStop(0, 'rgba(5, 5, 14, 0)');
+    edgeGrad.addColorStop(1, stage === 3 ? 'rgba(80, 55, 35, 0.18)' : 'rgba(4, 4, 14, 0.62)');
+    ctx.fillStyle = edgeGrad;
+    ctx.fillRect(1155, 436, 150, VH - 436);
+
+    // [1] Window & Sky (48 twinkling stars + Moon + Rising Sun)
+    ctx.save();
+    rrect(ctx, 354, 54, 412, 260, 10);
+    ctx.clip();
+
+    const skyGrad = ctx.createLinearGradient(0, 54, 0, 314);
+    skyGrad.addColorStop(0, atm.skyTop);
+    skyGrad.addColorStop(1, atm.skyBot);
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(354, 54, 412, 260);
+
+    // 48 Stars in the night sky
+    if (atm.starAlpha > 0.01) {
+      for (const st of SKY_STARS) {
+        const tw = 0.45 + 0.55 * Math.sin(gameTime * st.speed + st.phase);
+        ctx.globalAlpha = atm.starAlpha * tw;
+        ctx.fillStyle = st.tint;
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, st.r * (0.85 + tw * 0.3), 0, Math.PI * 2);
+        ctx.fill();
+        if (st.r > 2.1 && tw > 0.7) {
+          ctx.strokeStyle = st.tint;
+          ctx.lineWidth = 0.9;
+          ctx.beginPath();
+          ctx.moveTo(st.x - st.r * 2.1, st.y);
+          ctx.lineTo(st.x + st.r * 2.1, st.y);
+          ctx.moveTo(st.x, st.y - st.r * 2.1);
+          ctx.lineTo(st.x, st.y + st.r * 2.1);
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // Crescent Moon
+    if (atm.moonY < 325) {
+      ctx.save();
+      ctx.translate(455, atm.moonY);
+      const moonGlow = ctx.createRadialGradient(0, 0, 10, 0, 0, 56);
+      moonGlow.addColorStop(0, 'rgba(255, 246, 195, 0.35)');
+      moonGlow.addColorStop(1, 'rgba(255, 246, 195, 0)');
+      ctx.fillStyle = moonGlow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 56, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#fff5c0';
+      ctx.beginPath();
+      ctx.arc(0, 0, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = atm.skyTop;
+      ctx.beginPath();
+      ctx.arc(10, -6, 22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Morning Sun rising
+    if (atm.sunRise > 0.05) {
+      const sy = lerp(320, 155, atm.sunRise);
+      const sunGlow = ctx.createRadialGradient(645, sy, 12, 645, sy, 110);
+      sunGlow.addColorStop(0, 'rgba(255, 238, 150, 0.9)');
+      sunGlow.addColorStop(0.45, 'rgba(255, 196, 95, 0.35)');
+      sunGlow.addColorStop(1, 'rgba(255, 196, 95, 0)');
+      ctx.fillStyle = sunGlow;
+      ctx.beginPath();
+      ctx.arc(645, sy, 110, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#fff4b8';
+      ctx.beginPath();
+      ctx.arc(645, sy, 34, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Distant silhouette hills & trees outside window
+    ctx.fillStyle = stage === 3 ? '#4d7c6b' : '#0b1024';
+    ctx.beginPath();
+    ctx.moveTo(354, 314);
+    ctx.quadraticCurveTo(455, 268, 560, 292);
+    ctx.quadraticCurveTo(675, 260, 766, 296);
+    ctx.lineTo(766, 314);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Window wooden mullions & frame
+    ctx.strokeStyle = '#6e5648';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(560, 56);
+    ctx.lineTo(560, 312);
+    ctx.moveTo(356, 188);
+    ctx.lineTo(764, 188);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#876b5a';
+    ctx.lineWidth = 12;
+    rrect(ctx, 350, 50, 420, 268, 12);
+    ctx.stroke();
+
+    // Window sill
+    ctx.fillStyle = '#735949';
+    rrect(ctx, 334, 312, 452, 18, 6);
+    ctx.fill();
+
+    // [2] Swaying Curtains (Left & Right)
+    const sway = Math.sin(gameTime * 1.1) * 6;
+    ctx.fillStyle = '#4e5b8c';
+    // Left curtain
+    ctx.beginPath();
+    ctx.moveTo(342, 44);
+    ctx.lineTo(404, 44);
+    ctx.quadraticCurveTo(382 + sway, 190, 392 + sway, 336);
+    ctx.lineTo(336, 336);
+    ctx.quadraticCurveTo(332, 190, 342, 44);
+    ctx.closePath();
+    ctx.fill();
+    // Right curtain
+    ctx.beginPath();
+    ctx.moveTo(716, 44);
+    ctx.lineTo(778, 44);
+    ctx.quadraticCurveTo(788, 190, 784, 336);
+    ctx.lineTo(728 + sway * 0.7, 336);
+    ctx.quadraticCurveTo(738 + sway * 0.7, 190, 716, 44);
+    ctx.closePath();
+    ctx.fill();
+    // Curtain rod
+    ctx.fillStyle = '#574136';
+    rrect(ctx, 324, 38, 472, 10, 5);
+    ctx.fill();
+
+    // [3] Wall Clock (No numbers, moving hands & moon/sun phase disc)
+    drawWallClock(218, 162, 58);
+
+    // [4] Framed Wall Picture (Rocket & Planet)
+    ctx.fillStyle = '#6e5242';
+    rrect(ctx, 62, 134, 78, 96, 8);
+    ctx.fill();
+    ctx.fillStyle = '#252b4a';
+    rrect(ctx, 70, 142, 62, 80, 4);
+    ctx.fill();
+    ctx.fillStyle = '#eab66a';
+    ctx.beginPath();
+    ctx.arc(102, 175, 13, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#f5d9a6';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.ellipse(102, 175, 22, 6, -0.35, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // [5] Wall Garland (Bunting flags)
+    ctx.strokeStyle = '#33292a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(792, 54);
+    ctx.quadraticCurveTo(1010, 112, 1235, 58);
+    ctx.stroke();
+    const flagColors = ['#d9777f', '#e3b868', '#73b09c', '#7c96c9', '#b983bd', '#d9777f', '#e3b868'];
+    for (let i = 0; i < 7; i++) {
+      const t = (i + 0.5) / 7;
+      const fx = lerp(792, 1235, t);
+      const fy = (1 - t) * (1 - t) * 54 + 2 * (1 - t) * t * 112 + t * t * 58;
+      ctx.fillStyle = flagColors[i];
+      ctx.beginPath();
+      ctx.moveTo(fx - 15, fy - 2);
+      ctx.lineTo(fx + 15, fy - 1);
+      ctx.lineTo(fx, fy + 26);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // [6] Bookshelf
+    ctx.fillStyle = '#5c4233';
+    rrect(ctx, 832, 168, 212, 260, 8);
+    ctx.fill();
+    ctx.fillStyle = '#3f2c22';
+    ctx.fillRect(844, 180, 188, 72);
+    ctx.fillRect(844, 262, 188, 72);
+    ctx.fillRect(844, 344, 188, 72);
+
+    // [7] Picture Books on top & bottom shelves
+    for (let i = 0; i < 8; i++) {
+      const bx = 850 + i * 16;
+      const bh = 48 + (i % 3) * 7;
+      ctx.fillStyle = BOOK_COLORS[i];
+      rrect(ctx, bx, 252 - bh, 14, bh, 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.fillRect(bx + 2, 252 - bh + 8, 10, 4);
+    }
+    for (let i = 0; i < 5; i++) {
+      const bx = 942 + i * 17;
+      const bh = 52 + (i % 2) * 6;
+      ctx.fillStyle = BOOK_COLORS[(i + 3) % BOOK_COLORS.length];
+      rrect(ctx, bx, 416 - bh, 15, bh, 2);
+      ctx.fill();
+    }
+
+    // [8] Potted Plant on top of Bookshelf
+    ctx.fillStyle = '#b5674a';
+    ctx.beginPath();
+    ctx.moveTo(862, 138);
+    ctx.lineTo(898, 138);
+    ctx.lineTo(892, 168);
+    ctx.lineTo(868, 168);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#558c64';
+    const leafAngles = [-0.8, -0.35, 0.1, 0.55, 0.95];
+    for (const la of leafAngles) {
+      ctx.save();
+      ctx.translate(880, 138);
+      ctx.rotate(la + Math.sin(gameTime * 1.4 + la) * 0.04);
+      ctx.beginPath();
+      ctx.ellipse(0, -16, 7, 17, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // [9] Glass Snowglobe on top of Bookshelf
+    ctx.fillStyle = '#4a3529';
+    rrect(ctx, 968, 156, 40, 12, 4);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(180, 220, 255, 0.28)';
+    ctx.beginPath();
+    ctx.arc(988, 142, 18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e6c675';
+    drawStarShape(ctx, 988, 143, 5, 8, 4);
+    ctx.fill();
+
+    // [10] Wooden Toy Train on middle shelf
+    ctx.fillStyle = '#c4554d';
+    rrect(ctx, 864, 308, 44, 22, 4);
+    ctx.fill();
+    ctx.fillStyle = '#517dab';
+    rrect(ctx, 886, 292, 20, 18, 3);
+    ctx.fill();
+    ctx.fillStyle = '#d9ad5b';
+    rrect(ctx, 916, 312, 36, 18, 4);
+    ctx.fill();
+    ctx.fillStyle = '#2b211d';
+    for (const wx of [874, 898, 924, 942]) {
+      ctx.beginPath();
+      ctx.arc(wx, 331, 6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // [11] Toy Box
+    ctx.fillStyle = '#6b4c7a';
+    rrect(ctx, 1072, 326, 160, 108, 10);
+    ctx.fill();
+    ctx.fillStyle = '#856196';
+    rrect(ctx, 1064, 310, 176, 22, 8);
+    ctx.fill();
+    ctx.fillStyle = '#efd279';
+    drawStarShape(ctx, 1152, 380, 5, 20, 9);
+    ctx.fill();
+
+    // [12] Small Wooden Stool near Window
+    ctx.fillStyle = '#6e4e3a';
+    ctx.fillRect(594, 418, 8, 36);
+    ctx.fillRect(634, 418, 8, 36);
+    ctx.fillStyle = '#9e7458';
+    ctx.beginPath();
+    ctx.ellipse(618, 416, 32, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // [13] Bedside Table
+    ctx.fillStyle = '#543b2e';
+    ctx.fillRect(432, 415, 10, 42);
+    ctx.fillRect(504, 415, 10, 42);
+    ctx.fillStyle = '#6e4e3d';
+    rrect(ctx, 422, 344, 102, 76, 8);
+    ctx.fill();
+    ctx.fillStyle = '#593e30';
+    rrect(ctx, 432, 362, 82, 38, 5);
+    ctx.fill();
+    ctx.fillStyle = '#d9b56c';
+    ctx.beginPath();
+    ctx.arc(473, 381, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // [14] Interactive Bedside Lamp
+    drawBedsideLamp();
+
+    // [15] Round Braided Floor Rug
+    ctx.save();
+    ctx.translate(795, 615);
+    ctx.fillStyle = '#4c577d';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 210, 110, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#63709c';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 162, 84, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#7d8ab8';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 105, 54, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // [16] Open Illustrated Picture Book on Floor (shapes only, zero text)
+    ctx.save();
+    ctx.translate(650, 490);
+    ctx.rotate(-0.14);
+    ctx.fillStyle = '#9e4752';
+    rrect(ctx, -34, -20, 68, 40, 4);
+    ctx.fill();
+    ctx.fillStyle = '#f5ecd8';
+    rrect(ctx, -30, -17, 29, 34, 2);
+    ctx.fill();
+    rrect(ctx, 1, -17, 29, 34, 2);
+    ctx.fill();
+    ctx.fillStyle = '#e0a94f';
+    drawStarShape(ctx, -15, 0, 5, 8, 4);
+    ctx.fill();
+    ctx.fillStyle = '#6694c4';
+    ctx.beginPath();
+    ctx.arc(15, 0, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // [17] Wooden Toy Blocks (shapes only, zero letters)
+    ctx.fillStyle = '#5386b5';
+    rrect(ctx, 1022, 452, 30, 30, 4);
+    ctx.fill();
+    ctx.fillStyle = '#f2d985';
+    ctx.beginPath();
+    ctx.arc(1037, 467, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#6aa173';
+    rrect(ctx, 1055, 455, 28, 28, 4);
+    ctx.fill();
+    ctx.fillStyle = '#d16262';
+    ctx.beginPath();
+    ctx.moveTo(1036, 452);
+    ctx.lineTo(1054, 428);
+    ctx.lineTo(1072, 452);
+    ctx.closePath();
+    ctx.fill();
+
+    // [18] Striped Toy Ball
+    ctx.save();
+    ctx.translate(1135, 486);
+    ctx.fillStyle = '#e07a5f';
+    ctx.beginPath();
+    ctx.arc(0, 0, 21, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f2cc8f';
+    ctx.beginPath();
+    ctx.arc(0, 0, 21, -0.6, 0.8);
+    ctx.quadraticCurveTo(0, 5, -16, -12);
+    ctx.fill();
+    ctx.fillStyle = '#81b29a';
+    ctx.beginPath();
+    ctx.arc(0, 0, 21, 1.4, 2.7);
+    ctx.quadraticCurveTo(0, 4, 4, 20);
+    ctx.fill();
+    ctx.restore();
+
+    // [19] Floor Cushion
+    ctx.fillStyle = '#8f5d78';
+    ctx.beginPath();
+    ctx.ellipse(548, 762, 46, 24, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ab7492';
+    ctx.beginPath();
+    ctx.ellipse(548, 757, 40, 19, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // [20] Kid's Slippers by the Bed
+    for (let s = 0; s < 2; s++) {
+      ctx.save();
+      ctx.translate(185 + s * 42, 788 + s * 5);
+      ctx.rotate(-0.2 + s * 0.12);
+      ctx.fillStyle = '#d49ab0';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 18, 11, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f2d5e0';
+      ctx.beginPath();
+      ctx.ellipse(5, 0, 9, 7, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawWallClock(cx, cy, r) {
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    if (clockPulse > 0) {
+      ctx.strokeStyle = `rgba(255, 230, 130, ${clockPulse * 0.7})`;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 8 + (1 - clockPulse) * 26, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Wooden rim
+    ctx.fillStyle = '#5e4233';
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Clock face
+    ctx.fillStyle = '#f0e6d2';
+    ctx.beginPath();
+    ctx.arc(0, 0, r - 9, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Day/Night small indicator window inside clock face (no numbers)
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, -18, 11, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.fillStyle = stage === 3 ? '#7ec8f5' : '#182042';
+    ctx.fillRect(-14, -32, 28, 28);
+    if (stage === 3) {
+      ctx.fillStyle = '#ffcf4d';
+      ctx.beginPath();
+      ctx.arc(0, -18, 6, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#ffe999';
+      ctx.beginPath();
+      ctx.arc(-1, -18, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#182042';
+      ctx.beginPath();
+      ctx.arc(2, -20, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 12 Tick marks (no digits)
+    for (let i = 0; i < 12; i++) {
+      const a = (i * Math.PI) / 6;
+      const major = i % 3 === 0;
+      ctx.strokeStyle = major ? '#3b2b22' : '#8c7a6b';
+      ctx.lineWidth = major ? 3.2 : 1.8;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * (r - (major ? 20 : 17)), Math.sin(a) * (r - (major ? 20 : 17)));
+      ctx.lineTo(Math.cos(a) * (r - 12), Math.sin(a) * (r - 12));
+      ctx.stroke();
+    }
+
+    // Hour hand: 12 o'clock (-PI/2) -> 6 o'clock (+PI/2)
+    const hourAng = -Math.PI / 2 + clockProgress * Math.PI;
+    ctx.strokeStyle = '#2e211b';
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(hourAng) * (r - 27), Math.sin(hourAng) * (r - 27));
+    ctx.stroke();
+
+    // Minute hand: 6 full turns across the night
+    const minAng = -Math.PI / 2 + clockProgress * Math.PI * 12;
+    ctx.strokeStyle = '#4f3a30';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(minAng) * (r - 17), Math.sin(minAng) * (r - 17));
+    ctx.stroke();
+
+    ctx.fillStyle = '#b85449';
+    ctx.beginPath();
+    ctx.arc(0, 0, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawBedsideLamp() {
+    const lx = LAMP_POS.x;
+    const ly = LAMP_POS.y;
+
+    // Attention hint halo if any plushie has glowing eyes
+    let anyGlowing = false;
+    for (const p of plushies) {
+      if (p.eyesGlowing) {
+        anyGlowing = true;
+        break;
+      }
+    }
+    if (anyGlowing && stage < 3) {
+      const pulse = 0.5 + 0.5 * Math.sin(gameTime * 7);
+      const hintGrad = ctx.createRadialGradient(lx, ly, 15, lx, ly, 76 + pulse * 14);
+      hintGrad.addColorStop(0, `rgba(255, 220, 110, ${0.32 + pulse * 0.25})`);
+      hintGrad.addColorStop(1, 'rgba(255, 220, 110, 0)');
+      ctx.fillStyle = hintGrad;
+      ctx.beginPath();
+      ctx.arc(lx, ly, 90, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Pull cord
+    const cordY = ly + 26 + lampPull * 14;
+    ctx.strokeStyle = '#d4be8d';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(lx + 16, ly + 4);
+    ctx.lineTo(lx + 16, cordY);
+    ctx.stroke();
+    ctx.fillStyle = '#f0cc6e';
+    ctx.beginPath();
+    ctx.arc(lx + 16, cordY + 4, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Ceramic base & stem
+    ctx.fillStyle = '#4e738a';
+    ctx.beginPath();
+    ctx.ellipse(lx, 344, 22, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    rrect(ctx, lx - 12, 304, 24, 40, 9);
+    ctx.fill();
+
+    // Lampshade
+    const shadeBright = clamp(0.35 + lampFlash * 0.65 + (stage === 3 ? 0.35 : 0), 0, 1);
+    ctx.fillStyle = lerpColor('#c9b38c', '#fff2bd', shadeBright);
+    ctx.beginPath();
+    ctx.moveTo(lx - 22, ly - 24);
+    ctx.lineTo(lx + 22, ly - 24);
+    ctx.lineTo(lx + 36, ly + 12);
+    ctx.lineTo(lx - 36, ly + 12);
+    ctx.closePath();
+    ctx.fill();
+
+    // Shade warm trim
+    ctx.strokeStyle = '#ab8a5c';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  }
+
+  // [21, 22] Bed, Pillow & Interactive Futon
+  function drawBedBaseAndPillow() {
+    // Bed shadow
+    ctx.fillStyle = 'rgba(10, 8, 16, 0.38)';
+    rrect(ctx, 42, 410, 382, 362, 22);
+    ctx.fill();
+
+    // Headboard
+    ctx.fillStyle = '#5e4031';
+    rrect(ctx, 36, 368, 372, 68, 16);
+    ctx.fill();
+
+    // Mattress base
+    ctx.fillStyle = '#ded4c8';
+    rrect(ctx, 46, 398, 362, 358, 16);
+    ctx.fill();
+
+    // Fluffy Pillow
+    ctx.fillStyle = '#f5efe6';
+    rrect(ctx, 76, 404, 288, 66, 22);
+    ctx.fill();
+    ctx.strokeStyle = '#d9cfc1';
+    ctx.lineWidth = 2.5;
+    rrect(ctx, 84, 411, 272, 52, 18);
+    ctx.stroke();
+  }
+
+  function drawFutonCover() {
+    const lift = futonLift * 20 + Math.sin(futonPuff * Math.PI) * 18;
+
+    ctx.save();
+    // Welcoming warm glow inside futon pocket when dragging a plushie
+    if (futonLift > 0.05) {
+      const pocketGlow = ctx.createRadialGradient(365, 600, 15, 365, 600, 165);
+      pocketGlow.addColorStop(0, `rgba(255, 226, 138, ${futonLift * 0.45})`);
+      pocketGlow.addColorStop(1, 'rgba(255, 226, 138, 0)');
+      ctx.fillStyle = pocketGlow;
+      ctx.beginPath();
+      ctx.arc(365, 600, 165, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Main puffy quilted duvet
+    const fx = FUTON_ZONE.x;
+    const fy = FUTON_ZONE.y;
+    const fw = FUTON_ZONE.w;
+    const fh = FUTON_ZONE.h;
+
+    ctx.fillStyle = '#3b5985';
+    ctx.beginPath();
+    ctx.moveTo(fx + 18, fy);
+    ctx.quadraticCurveTo(fx + fw * 0.5, fy - 10 - lift * 0.4, fx + fw - 12 - lift * 0.5, fy + 8);
+    ctx.quadraticCurveTo(fx + fw + 14 + lift * 0.35, fy + fh * 0.5, fx + fw - 10 - lift * 0.5, fy + fh - 6);
+    ctx.lineTo(fx + 18, fy + fh);
+    ctx.quadraticCurveTo(fx - 4, fy + fh * 0.5, fx + 18, fy);
+    ctx.closePath();
+    ctx.fill();
+
+    // Star & dot quilt pattern clipped to duvet
+    ctx.save();
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)';
+    ctx.lineWidth = 2;
+    for (let gx = fx + 35; gx < fx + fw; gx += 58) {
+      ctx.beginPath();
+      ctx.moveTo(gx, fy - 20);
+      ctx.lineTo(gx, fy + fh + 20);
+      ctx.stroke();
+    }
+    for (let gy = fy + 35; gy < fy + fh; gy += 58) {
+      ctx.beginPath();
+      ctx.moveTo(fx - 10, gy);
+      ctx.lineTo(fx + fw + 20, gy);
+      ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(255, 238, 170, 0.32)';
+    for (let gx = fx + 64; gx < fx + fw - 20; gx += 58) {
+      for (let gy = fy + 64; gy < fy + fh - 15; gy += 58) {
+        drawStarShape(ctx, gx, gy, 5, 7, 3.5);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+
+    // Top folded sheet cuff
+    ctx.fillStyle = '#9db7db';
+    ctx.beginPath();
+    ctx.moveTo(fx + 10, fy + 2);
+    ctx.quadraticCurveTo(fx + fw * 0.5, fy - 12 - lift * 0.4, fx + fw - 10 - lift * 0.45, fy + 8);
+    ctx.lineTo(fx + fw - 12 - lift * 0.45, fy + 38);
+    ctx.quadraticCurveTo(fx + fw * 0.5, fy + 24 - lift * 0.3, fx + 8, fy + 36);
+    ctx.closePath();
+    ctx.fill();
+
+    // Right-edge open pocket fold when lifted
+    if (lift > 1.5) {
+      ctx.fillStyle = '#8aa7cf';
+      ctx.beginPath();
+      ctx.moveTo(fx + fw - 12 - lift * 0.5, fy + 28);
+      ctx.quadraticCurveTo(fx + fw + 16 + lift * 0.4, fy + fh * 0.5, fx + fw - 10 - lift * 0.5, fy + fh - 12);
+      ctx.quadraticCurveTo(fx + fw - 26 - lift * 0.4, fy + fh * 0.5, fx + fw - 12 - lift * 0.5, fy + 28);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Wooden footboard rail
+    ctx.fillStyle = '#5e4031';
+    rrect(ctx, 38, 738, 374, 28, 10);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // ---------------- Footprints Drawing (Max 30) ----------------
+  function drawFootprints() {
+    for (let i = 0; i < footprints.length; i++) {
+      const fp = footprints[i];
+      const ageRatio = (i + 1) / footprints.length;
+      ctx.save();
+      ctx.translate(fp.x, fp.y);
+      ctx.rotate(fp.angle);
+      ctx.globalAlpha = 0.16 + ageRatio * 0.36;
+      ctx.fillStyle = '#1c120d';
+      // Main paw pad
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 7.5, 5.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // 3 little toe pads
+      for (let t = -1; t <= 1; t++) {
+        ctx.beginPath();
+        ctx.arc(6.5, t * 4.2, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // ---------------- Plushie Drawing (6 Species) ----------------
+  function drawPlushie(p, miniOnly = false) {
+    const sp = SPECIES[p.species];
+    ctx.save();
+    ctx.translate(p.x, p.y);
+
+    if (miniOnly) {
+      drawPlushieHead(p.species, false, false, false, false);
+      ctx.restore();
+      return;
+    }
+
+    const isSleeping = (p.state === 'sleeping');
+    const isTucked = (p.state === 'tucked');
+    const isDragged = (p.state === 'dragged');
+    const isPeek = (p.state === 'edge_peek');
+
+    let sc = isPeek ? 1.22 : (isDragged ? 1.1 : 1.0);
+    const breath = Math.sin(p.breathPhase) * (isSleeping ? 0.035 : 0.02);
+    const sx = sc * (1 + p.squash * 0.45 + breath);
+    const sy = sc * (1 - p.squash * 0.45 - breath);
+
+    // Floor contact shadow
+    if (!isSleeping && !isTucked) {
+      ctx.fillStyle = 'rgba(8, 6, 14, 0.36)';
+      ctx.beginPath();
+      ctx.ellipse(0, isDragged ? 58 : 40, 28 * sc, 10 * sc, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.rotate(p.tilt);
+    ctx.scale(sx, sy);
+
+    // Forward eerie eye-beam cones on the floor before body if glowing
+    if (p.eyesGlowing && !isDragged && stage < 3) {
+      ctx.save();
+      const coneGrad = ctx.createLinearGradient(0, -18, 130, 35);
+      coneGrad.addColorStop(0, 'rgba(255, 65, 35, 0.42)');
+      coneGrad.addColorStop(1, 'rgba(255, 65, 35, 0)');
+      ctx.fillStyle = coneGrad;
+      ctx.beginPath();
+      ctx.moveTo(4, -22);
+      ctx.lineTo(135, 8);
+      ctx.lineTo(125, 48);
+      ctx.lineTo(-4, -14);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Species Tail (behind body)
+    if (!isSleeping && !isTucked) {
+      if (p.species === 1) {
+        // Rabbit puff tail
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-22, 22, 9, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.species === 3) {
+        // Cat curved tail
+        ctx.strokeStyle = sp.main;
+        ctx.lineWidth = 8;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-16, 22);
+        ctx.quadraticCurveTo(-40, 10, -34, -12 + Math.sin(p.breathPhase * 1.5) * 5);
+        ctx.stroke();
+      } else if (p.species === 4) {
+        // Tanuki striped chubby tail
+        ctx.save();
+        ctx.translate(-24, 18);
+        ctx.rotate(-0.45);
+        ctx.fillStyle = sp.main;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 14, 9, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = sp.dark;
+        ctx.fillRect(-6, -8, 5, 16);
+        ctx.restore();
+      } else if (p.species === 5) {
+        // Dog wagging tail
+        ctx.strokeStyle = sp.dark;
+        ctx.lineWidth = 7;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-16, 20);
+        ctx.lineTo(-32, 6 + Math.sin(p.breathPhase * 2.5) * 6);
+        ctx.stroke();
+      }
+    }
+
+    // Plush Body (hidden partially if sleeping/tucked under futon)
+    if (!isSleeping && !isTucked) {
+      const legSwing = isDragged ? Math.sin(gameTime * 16) * 8 : (p.stepBurst > 0 ? p.stepLeg * 6 : 0);
+
+      // Stubby legs
+      ctx.fillStyle = sp.main;
+      ctx.beginPath();
+      ctx.ellipse(-11 - legSwing * 0.5, 32 + legSwing * 0.4, 10, 12, 0.15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(12 + legSwing * 0.5, 32 - legSwing * 0.4, 10, 12, -0.15, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Paw pads
+      ctx.fillStyle = sp.sub;
+      ctx.beginPath();
+      ctx.arc(-11 - legSwing * 0.5, 35 + legSwing * 0.4, 5, 0, Math.PI * 2);
+      ctx.arc(12 + legSwing * 0.5, 35 - legSwing * 0.4, 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Chubby torso
+      ctx.fillStyle = sp.main;
+      ctx.beginPath();
+      ctx.ellipse(0, 14, 24, 23, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Belly patch
+      ctx.fillStyle = sp.sub;
+      ctx.beginPath();
+      ctx.ellipse(2, 16, 14, 15, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Stuffed-toy center stitch seam
+      ctx.save();
+      ctx.strokeStyle = sp.dark;
+      ctx.globalAlpha = 0.45;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([3.5, 3.5]);
+      ctx.beginPath();
+      ctx.moveTo(2, 4);
+      ctx.lineTo(2, 27);
+      ctx.stroke();
+      ctx.restore();
+
+      // Stubby arms
+      const armWave = isDragged ? Math.sin(gameTime * 18) * 0.45 : 0;
+      ctx.save();
+      ctx.translate(-20, 8);
+      ctx.rotate(0.35 + armWave);
+      ctx.fillStyle = sp.main;
+      ctx.beginPath();
+      ctx.ellipse(0, 8, 7.5, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(20, 8);
+      ctx.rotate(-0.35 - armWave);
+      ctx.fillStyle = sp.main;
+      ctx.beginPath();
+      ctx.ellipse(0, 8, 7.5, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Head
+    ctx.save();
+    ctx.translate(0, isSleeping || isTucked ? 4 : -18);
+    const warningFlicker = (!p.eyesGlowing && p.eerieCharge > 0.72 && Math.sin(gameTime * 22) > 0.1);
+    drawPlushieHead(
+      p.species,
+      isSleeping || isTucked,
+      p.eyesGlowing,
+      warningFlicker,
+      isDragged || p.startleTimer > 0
+    );
+    ctx.restore();
+
+    // Dazed slow sparkles when slowed by Lamp
+    if (p.slowTimer > 0 && stage < 3 && !isSleeping) {
+      for (let k = 0; k < 2; k++) {
+        const a = gameTime * 4 + k * Math.PI;
+        const ox = Math.cos(a) * 24;
+        const oy = -48 + Math.sin(a) * 6;
+        ctx.fillStyle = '#ffe680';
+        drawStarShape(ctx, ox, oy, 4, 5.5, 2.5);
+        ctx.fill();
+      }
+    }
+
+    // Comic startle rays above head (no letters)
+    if (p.startleTimer > 0.3) {
+      ctx.strokeStyle = '#fff39e';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      for (let r = -1; r <= 1; r++) {
+        const ra = -Math.PI / 2 + r * 0.42;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(ra) * 34, -22 + Math.sin(ra) * 34);
+        ctx.lineTo(Math.cos(ra) * 47, -22 + Math.sin(ra) * 47);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function drawPlushieHead(speciesId, eyesClosed, eyesGlowing, warningGlint, surprised) {
+    const sp = SPECIES[speciesId];
+
+    // Ears (behind head)
+    if (speciesId === 0) {
+      // Bear round ears
+      for (const side of [-1, 1]) {
+        ctx.fillStyle = sp.main;
+        ctx.beginPath();
+        ctx.arc(side * 19, -17, 10.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = sp.earInner;
+        ctx.beginPath();
+        ctx.arc(side * 19, -17, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (speciesId === 1) {
+      // Rabbit long ears (right ear slightly bent)
+      ctx.save();
+      ctx.translate(-11, -18);
+      ctx.rotate(-0.14);
+      ctx.fillStyle = sp.main;
+      ctx.beginPath();
+      ctx.ellipse(0, -16, 7.5, 19, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = sp.earInner;
+      ctx.beginPath();
+      ctx.ellipse(0, -15, 4, 13, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(11, -18);
+      ctx.rotate(0.32);
+      ctx.fillStyle = sp.main;
+      ctx.beginPath();
+      ctx.ellipse(0, -15, 7.5, 18, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = sp.earInner;
+      ctx.beginPath();
+      ctx.ellipse(0, -14, 4, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (speciesId === 2) {
+      // Elephant big floppy ears
+      for (const side of [-1, 1]) {
+        ctx.fillStyle = sp.main;
+        ctx.beginPath();
+        ctx.ellipse(side * 25, -1, 13, 18, side * 0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = sp.earInner;
+        ctx.beginPath();
+        ctx.ellipse(side * 24, 0, 8, 12, side * 0.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (speciesId === 3) {
+      // Cat pointed triangle ears
+      for (const side of [-1, 1]) {
+        ctx.fillStyle = sp.main;
+        ctx.beginPath();
+        ctx.moveTo(side * 7, -21);
+        ctx.lineTo(side * 23, -31);
+        ctx.lineTo(side * 23, -9);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = sp.earInner;
+        ctx.beginPath();
+        ctx.moveTo(side * 11, -20);
+        ctx.lineTo(side * 20, -27);
+        ctx.lineTo(side * 20, -13);
+        ctx.closePath();
+        ctx.fill();
+      }
+    } else if (speciesId === 4) {
+      // Tanuki small dark-rimmed ears
+      for (const side of [-1, 1]) {
+        ctx.fillStyle = sp.dark;
+        ctx.beginPath();
+        ctx.arc(side * 18, -17, 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = sp.earInner;
+        ctx.beginPath();
+        ctx.arc(side * 18, -17, 4.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (speciesId === 5) {
+      // Dog drooping floppy ears
+      for (const side of [-1, 1]) {
+        ctx.fillStyle = sp.earInner;
+        ctx.beginPath();
+        ctx.ellipse(side * 23, 2, 7.5, 16, side * -0.22, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Main Head Shape
+    ctx.fillStyle = sp.main;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 24, 21, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Species facial markings
+    if (speciesId === 4) {
+      // Tanuki dark eye mask patches
+      ctx.fillStyle = sp.dark;
+      ctx.beginPath();
+      ctx.ellipse(-9.5, -2, 8.5, 6.8, -0.2, 0, Math.PI * 2);
+      ctx.ellipse(9.5, -2, 8.5, 6.8, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (speciesId === 5) {
+      // Dog eye spot
+      ctx.fillStyle = sp.earInner;
+      ctx.beginPath();
+      ctx.arc(-9, -3, 8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Snout / Muzzle / Trunk
+    if (speciesId === 2) {
+      // Elephant curved trunk
+      ctx.fillStyle = sp.sub;
+      ctx.beginPath();
+      ctx.arc(2, 7, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = sp.main;
+      ctx.lineWidth = 8.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(2, 5);
+      ctx.quadraticCurveTo(8, 17, 16, 12);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = sp.sub;
+      ctx.beginPath();
+      ctx.ellipse(1, 6.5, 10.5, 7.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Cute nose & mouth
+      ctx.fillStyle = sp.dark;
+      ctx.beginPath();
+      ctx.ellipse(1, 4, 4, 2.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = sp.dark;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(1, 6.5);
+      ctx.lineTo(1, 10);
+      ctx.moveTo(-3, 10);
+      ctx.quadraticCurveTo(1, 12.5, 5, 10);
+      ctx.stroke();
+    }
+
+    // Cat whiskers
+    if (speciesId === 3) {
+      ctx.strokeStyle = sp.sub;
+      ctx.lineWidth = 1.4;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(side * 14, 3);
+        ctx.lineTo(side * 25, 1);
+        ctx.moveTo(side * 14, 7);
+        ctx.lineTo(side * 25, 8);
+        ctx.stroke();
+      }
+    }
+
+    // Eyes
+    if (eyesClosed) {
+      ctx.strokeStyle = '#2b1e1a';
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = 'round';
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.arc(side * 9.5, -3, 5, 0.15 * Math.PI, 0.85 * Math.PI);
+        ctx.stroke();
+      }
+      // Rosy sleeping cheeks
+      ctx.fillStyle = 'rgba(245, 130, 155, 0.42)';
+      ctx.beginPath();
+      ctx.ellipse(-15, 4, 4.5, 3, 0, 0, Math.PI * 2);
+      ctx.ellipse(16, 4, 4.5, 3, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (eyesGlowing) {
+      // Piercing glowing eerie eyes
+      for (const side of [-1, 1]) {
+        const ex = side * 9.5 + 1.5;
+        const ey = -3;
+        const g = ctx.createRadialGradient(ex, ey, 1, ex, ey, 14);
+        g.addColorStop(0, 'rgba(255, 240, 150, 1)');
+        g.addColorStop(0.35, 'rgba(255, 55, 25, 0.95)');
+        g.addColorStop(1, 'rgba(255, 30, 10, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(ex, ey, 14, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#fff5ad';
+        ctx.beginPath();
+        ctx.arc(ex, ey, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // Button eyes (surprised, warning glint, or sneaky side-glance)
+      for (const side of [-1, 1]) {
+        const ex = side * 9.5 + (surprised ? 0 : 1.5);
+        const ey = -3;
+        if (surprised) {
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(ex, ey, 5.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#1b141c';
+          ctx.beginPath();
+          ctx.arc(ex, ey, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = warningGlint ? '#b84a1c' : '#1b141c';
+          ctx.beginPath();
+          ctx.arc(ex, ey, 4.7, 0, Math.PI * 2);
+          ctx.fill();
+          // Tiny plush button cross-stitch highlight
+          ctx.fillStyle = warningGlint ? '#ffe07d' : 'rgba(255,255,255,0.75)';
+          ctx.beginPath();
+          ctx.arc(ex + 1.4, ey - 1.4, 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+  }
+
+  // ---------------- Lighting, HUD & Effects ----------------
+  function drawLightingAndAtmosphere(atm) {
+    // Morning warm sunbeams
+    if (atm.sunRise > 0.15) {
+      ctx.save();
+      const beamAlpha = (atm.sunRise - 0.15) * 0.24;
+      const beamGrad = ctx.createLinearGradient(520, 60, 920, 760);
+      beamGrad.addColorStop(0, `rgba(255, 236, 165, ${beamAlpha})`);
+      beamGrad.addColorStop(1, 'rgba(255, 236, 165, 0)');
+      ctx.fillStyle = beamGrad;
+      ctx.beginPath();
+      ctx.moveTo(360, 60);
+      ctx.lineTo(765, 60);
+      ctx.lineTo(1180, 830);
+      ctx.lineTo(520, 830);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Room night darkness overlay with soft warm lamp cutout
+    if (atm.darkAlpha > 0.01) {
+      const effectiveAlpha = Math.max(0.06, atm.darkAlpha - lampFlash * 0.34);
+      const bleed = 600;
+      const roomLight = ctx.createRadialGradient(
+        LAMP_POS.x, LAMP_POS.y + 15, 30,
+        LAMP_POS.x, LAMP_POS.y + 60, 390 + lampFlash * 520
+      );
+      roomLight.addColorStop(0, `rgba(${atm.darkColor}, ${effectiveAlpha * 0.18})`);
+      roomLight.addColorStop(0.5, `rgba(${atm.darkColor}, ${effectiveAlpha * 0.72})`);
+      roomLight.addColorStop(1, `rgba(${atm.darkColor}, ${effectiveAlpha})`);
+      ctx.fillStyle = roomLight;
+      ctx.fillRect(-bleed, -bleed, VW + bleed * 2, VH + bleed * 2);
+
+      // Subtle FNAF-style dark corner vignette
+      const vig = ctx.createRadialGradient(VW * 0.48, VH * 0.5, 290, VW * 0.5, VH * 0.5, 860);
+      vig.addColorStop(0, 'rgba(0,0,0,0)');
+      vig.addColorStop(1, `rgba(2, 3, 10, ${effectiveAlpha * 0.72})`);
+      ctx.fillStyle = vig;
+      ctx.fillRect(-bleed, -bleed, VW + bleed * 2, VH + bleed * 2);
+    }
+
+    // Warm lamp flash golden radial wave
+    if (lampWave >= 0) {
+      const wAlpha = clamp(1 - lampWave / 1400, 0, 1) * 0.55;
+      ctx.strokeStyle = `rgba(255, 224, 125, ${wAlpha})`;
+      ctx.lineWidth = 14;
+      ctx.beginPath();
+      ctx.arc(LAMP_POS.x, LAMP_POS.y, lampWave, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Re-draw glowing eyes brightly ON TOP of darkness so they pierce the night
+    if (stage < 3) {
+      for (const p of plushies) {
+        if (p.eyesGlowing && p.state !== 'sleeping' && p.state !== 'tucked') {
+          ctx.save();
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.tilt);
+          const sc = p.state === 'edge_peek' ? 1.22 : (p.state === 'dragged' ? 1.1 : 1.0);
+          ctx.scale(sc, sc);
+          for (const side of [-1, 1]) {
+            const ex = side * 9.5 + 1.5;
+            const ey = -21;
+            const g = ctx.createRadialGradient(ex, ey, 1, ex, ey, 16);
+            g.addColorStop(0, 'rgba(255, 250, 185, 0.95)');
+            g.addColorStop(0.4, 'rgba(255, 65, 25, 0.8)');
+            g.addColorStop(1, 'rgba(255, 30, 10, 0)');
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(ex, ey, 16, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+      }
+    }
+
+    // Floating dust motes
+    for (const m of MOTES) {
+      ctx.fillStyle = stage === 3 ? 'rgba(255, 245, 200, 0.42)' : 'rgba(200, 215, 255, 0.16)';
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawHUD() {
+    // 1. Star Tray (top-left: accumulated stars)
+    ctx.save();
+    ctx.fillStyle = 'rgba(18, 22, 44, 0.78)';
+    ctx.strokeStyle = 'rgba(255, 222, 130, 0.45)';
+    ctx.lineWidth = 2.5;
+    rrect(ctx, 28, 18, 296, 58, 29);
+    ctx.fill();
+    ctx.stroke();
+
+    // Crescent emblem on tray left
+    ctx.fillStyle = '#ffd86b';
+    ctx.beginPath();
+    ctx.arc(56, 47, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#141830';
+    ctx.beginPath();
+    ctx.arc(62, 43, 12, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Accumulated stars inside tray
+    const visibleStars = Math.min(starCount, 30);
+    for (let i = 0; i < visibleStars; i++) {
+      const col = i % 10;
+      const row = Math.floor(i / 10);
+      const sx = 86 + col * 22 + (row % 2) * 5;
+      const sy = (starCount <= 10 ? 47 : (starCount <= 20 ? 39 + row * 16 : 34 + row * 13));
+      const pulse = 1 + 0.08 * Math.sin(gameTime * 4 + i);
+      ctx.fillStyle = '#ffe26a';
+      drawStarShape(ctx, sx, sy, 5, 9 * pulse, 4.2 * pulse);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 2. Plushie Portrait Collection Ribbon (bottom: returned plushies & 10-step milestones)
+    ctx.save();
+    const rx = 30;
+    const ry = 824;
+    const rw = 1220;
+    const rh = 60;
+    ctx.fillStyle = 'rgba(18, 20, 40, 0.82)';
+    ctx.strokeStyle = 'rgba(185, 195, 235, 0.32)';
+    ctx.lineWidth = 2.5;
+    rrect(ctx, rx, ry, rw, rh, 22);
+    ctx.fill();
+    ctx.stroke();
+
+    // 30 milestone slots (grouped in 3 sets of 10)
+    const startIdx = collection.length > 30 ? collection.length - 30 : 0;
+    for (let slot = 0; slot < 30; slot++) {
+      const groupGap = Math.floor(slot / 10) * 16;
+      const cx = rx + 34 + slot * 38.2 + groupGap;
+      const cy = ry + 31;
+      const isMilestone = ((slot + 1) % 10 === 0);
+
+      // Empty slot circle or golden milestone frame
+      ctx.fillStyle = isMilestone ? 'rgba(255, 215, 100, 0.16)' : 'rgba(255, 255, 255, 0.07)';
+      ctx.beginPath();
+      ctx.arc(cx, cy, isMilestone ? 17 : 14, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (isMilestone) {
+        ctx.strokeStyle = 'rgba(255, 216, 102, 0.65)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      const colIndex = startIdx + slot;
+      if (colIndex < collection.length) {
+        ctx.save();
+        ctx.translate(cx, cy + 2);
+        ctx.scale(0.52, 0.52);
+        drawPlushieHead(collection[colIndex], false, false, false, false);
+        ctx.restore();
+      } else if (isMilestone) {
+        ctx.fillStyle = 'rgba(255, 220, 120, 0.35)';
+        drawStarShape(ctx, cx, cy, 5, 8, 3.8);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+
+    // 3. Pictorial Drag Tutorial Hand (only if untouched after 3.2s, zero text)
+    if (!hasDraggedOnce && stage < 3 && gameTime > 3.2 && plushies.length > 0) {
+      const target = plushies[0];
+      if (target && target.state === 'creeping') {
+        const cycle = (gameTime * 0.65) % 1;
+        const hx = lerp(target.x, 260, clamp(cycle * 1.25, 0, 1));
+        const hy = lerp(target.y, 590, clamp(cycle * 1.25, 0, 1)) - Math.sin(clamp(cycle * 1.25, 0, 1) * Math.PI) * 45;
+        const alpha = Math.sin(cycle * Math.PI) * 0.72;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = '#ffe999';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([7, 7]);
+        ctx.beginPath();
+        ctx.moveTo(target.x, target.y);
+        ctx.quadraticCurveTo((target.x + 260) * 0.5, target.y - 55, 260, 590);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = 'rgba(255, 240, 175, 0.35)';
+        ctx.beginPath();
+        ctx.arc(hx, hy, 28, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff7d6';
+        ctx.beginPath();
+        ctx.arc(hx, hy, 13, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // 4. Morning Replay Night Button (pictorial Moon + Circular Arrow, zero text)
+    if (stage === 3 && morningTimer > 2.8) {
+      const fade = clamp((morningTimer - 2.8) / 0.8, 0, 1);
+      const pulse = 1 + Math.sin(gameTime * 3.2) * 0.05;
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.translate(REPLAY_BTN.x, REPLAY_BTN.y);
+      ctx.scale(pulse, pulse);
+
+      ctx.fillStyle = '#1f2854';
+      ctx.strokeStyle = '#ffe48f';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, 0, REPLAY_BTN.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Crescent moon inside button
+      ctx.fillStyle = '#ffe48f';
+      ctx.beginPath();
+      ctx.arc(-3, 0, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#1f2854';
+      ctx.beginPath();
+      ctx.arc(4, -5, 13, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Circular replay arrow ring
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 3.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(0, 0, 29, -0.4, Math.PI * 1.45);
+      ctx.stroke();
+      const tipA = Math.PI * 1.45;
+      const ax = Math.cos(tipA) * 29;
+      const ay = Math.sin(tipA) * 29;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(ax + 8, ay - 2);
+      ctx.lineTo(ax - 5, ay - 9);
+      ctx.lineTo(ax - 3, ay + 6);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
+  function drawEffects() {
+    // Chain startle wave arcs
+    for (const arc of chainArcs) {
+      const t = arc.life / arc.maxLife;
+      ctx.save();
+      ctx.globalAlpha = (1 - t) * 0.85;
+      ctx.strokeStyle = '#fff099';
+      ctx.lineWidth = 4 * (1 - t * 0.5);
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.moveTo(arc.x1, arc.y1);
+      ctx.quadraticCurveTo((arc.x1 + arc.x2) * 0.5, Math.min(arc.y1, arc.y2) - 65, arc.x2, arc.y2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Dream bubbles in Morning (stars & moons inside, zero letters)
+    for (const b of dreamBubbles) {
+      const t = b.life / b.maxLife;
+      const alpha = Math.sin(t * Math.PI) * 0.75;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.strokeStyle = 'rgba(255, 240, 200, 0.85)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      if (b.r > 8) {
+        ctx.fillStyle = '#ffd269';
+        drawStarShape(ctx, b.x, b.y, 5, b.r * 0.5, b.r * 0.24);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Flying stars
+    for (const fs of flyingStars) {
+      ctx.save();
+      ctx.translate(fs.x, fs.y);
+      ctx.rotate(gameTime * 8);
+      ctx.fillStyle = fs.losing ? '#ff8878' : '#ffe770';
+      drawStarShape(ctx, 0, 0, 5, 15, 7);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Sparkle particles
+    for (const pt of particles) {
+      const alpha = 1 - pt.life / pt.maxLife;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = pt.color;
+      if (pt.kind === 'star') {
+        drawStarShape(ctx, pt.x, pt.y, 5, pt.r * 1.4, pt.r * 0.65);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  // ---------------- Master Render ----------------
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    const atm = getAtmosphere(clockProgress);
+
+    // 1. Room walls, floor, window sky (48 stars) & 20+ bedroom props
+    drawBackgroundAndRoom(atm);
+
+    // 2. Floor pawprints trail (max 30)
+    drawFootprints();
+
+    // 3. Bed base & pillow
+    drawBedBaseAndPillow();
+
+    // 4. Plushies tucked/sleeping UNDER the futon cover
+    const underFuton = plushies.filter(p => p.state === 'sleeping' || p.state === 'tucked')
+                               .sort((a, b) => a.y - b.y);
+    for (const p of underFuton) {
+      drawPlushie(p);
+    }
+
+    // 5. Puffy Futon duvet cover (drawn over tucked/sleeping plushies)
+    drawFutonCover();
+
+    // 6. Active plushies on the floor & dragged plushies on top
+    const floorPlushies = plushies.filter(p => p.state !== 'sleeping' && p.state !== 'tucked' && p.state !== 'dragged')
+                                  .sort((a, b) => a.y - b.y);
+    for (const p of floorPlushies) {
+      drawPlushie(p);
+    }
+
+    // 7. Room night darkness, lamp glow, eye beams & morning sunbeams
+    drawLightingAndAtmosphere(atm);
+
+    // 8. Dragged plushies rendered brightly above shadows for tactile clarity
+    const draggedPlushies = plushies.filter(p => p.state === 'dragged');
+    for (const p of draggedPlushies) {
+      drawPlushie(p);
+    }
+
+    // 9. Effects & Pictorial HUD
+    drawEffects();
+    drawHUD();
+
+    ctx.restore();
+  }
+
+  // ---------------- Main Animation Loop ----------------
+  let lastTime = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
