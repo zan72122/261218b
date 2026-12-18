@@ -1,0 +1,2649 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>💧</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #fdf3e1;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  // Logical coordinate space optimized for iPad Pro 2020 Landscape
+  const LW = 1366;
+  const LH = 1024;
+  let viewScale = 1;
+  let offsetX = 0;
+  let offsetY = 0;
+  let dpr = 1;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const ww = window.innerWidth;
+    const wh = window.innerHeight;
+    canvas.width = Math.floor(ww * dpr);
+    canvas.height = Math.floor(wh * dpr);
+    viewScale = Math.min(ww / LW, wh / LH);
+    offsetX = (ww - LW * viewScale) * 0.5;
+    offsetY = (wh - LH * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  document.addEventListener('touchmove', (e) => { e.preventDefault(); }, { passive: false });
+  document.addEventListener('gesturestart', (e) => { e.preventDefault(); }, { passive: false });
+  document.addEventListener('contextmenu', (e) => { e.preventDefault(); });
+
+  // =========================================================================
+  // WebAudio Procedural Gentle Sound Engine
+  // =========================================================================
+  let audioCtx = null;
+  let masterGain = null;
+  let noiseBuffer = null;
+
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audioCtx = new AC();
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = 0.72;
+      masterGain.connect(audioCtx.destination);
+
+      const len = audioCtx.sampleRate * 2;
+      noiseBuffer = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+      const data = noiseBuffer.getChannelData(0);
+      let b0 = 0, b1 = 0, b2 = 0;
+      for (let i = 0; i < len; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99765 * b0 + white * 0.0990460;
+        b1 = 0.96300 * b1 + white * 0.2965164;
+        b2 = 0.57000 * b2 + white * 1.0526913;
+        data[i] = (b0 + b1 + b2 + white * 0.1848) * 0.16;
+      }
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+  }
+
+  function playPickupSound(sizeNorm) {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = 'sine';
+    const base = 640 - sizeNorm * 190;
+    osc.frequency.setValueAtTime(base, now);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.26, now + 0.08);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.11, now + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.11);
+    osc.connect(g);
+    g.connect(masterGain);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
+
+  function playWaterPlop(sizeNorm, tensionRatio) {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = 'sine';
+    const fStart = 330 - sizeNorm * 150;
+    const fEnd = (750 - sizeNorm * 300) * (1 + tensionRatio * 0.16);
+    const dur = 0.11 + sizeNorm * 0.06;
+    osc.frequency.setValueAtTime(fStart, now);
+    osc.frequency.exponentialRampToValueAtTime(fEnd, now + dur);
+
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.16 + sizeNorm * 0.07, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + dur + 0.02);
+
+    osc.connect(g);
+    g.connect(masterGain);
+    osc.start(now);
+    osc.stop(now + dur + 0.03);
+
+    if (tensionRatio > 0.55 && tensionRatio < 1.0) {
+      const sOsc = audioCtx.createOscillator();
+      const sGain = audioCtx.createGain();
+      sOsc.type = 'triangle';
+      const note = 860 + tensionRatio * 340;
+      sOsc.frequency.setValueAtTime(note, now + 0.03);
+      sOsc.frequency.linearRampToValueAtTime(note * 1.035, now + 0.24);
+      sGain.gain.setValueAtTime(0.0005, now + 0.03);
+      sGain.gain.linearRampToValueAtTime(0.048 * ((tensionRatio - 0.5) * 2), now + 0.07);
+      sGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.28);
+      sOsc.connect(sGain);
+      sGain.connect(masterGain);
+      sOsc.start(now + 0.03);
+      sOsc.stop(now + 0.3);
+    }
+  }
+
+  function playGlassClink(intensity = 1) {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = 'sine';
+    const freq = 1950 + Math.random() * 520;
+    osc.frequency.setValueAtTime(freq, now);
+    g.gain.setValueAtTime(0.0005, now);
+    g.gain.linearRampToValueAtTime(Math.min(0.07, 0.052 * intensity), now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + 0.065);
+    osc.connect(g);
+    g.connect(masterGain);
+    osc.start(now);
+    osc.stop(now + 0.07);
+  }
+
+  function playObjectTap(pitch = 480) {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(pitch, now);
+    osc.frequency.exponentialRampToValueAtTime(pitch * 0.76, now + 0.07);
+    g.gain.setValueAtTime(0.07, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    osc.connect(g);
+    g.connect(masterGain);
+    osc.start(now);
+    osc.stop(now + 0.08);
+  }
+
+  function playOverflowSplash() {
+    if (!audioCtx || !noiseBuffer) return;
+    const now = audioCtx.currentTime;
+
+    const src = audioCtx.createBufferSource();
+    src.buffer = noiseBuffer;
+
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.setValueAtTime(1.05, now);
+    filter.frequency.setValueAtTime(1320, now);
+    filter.frequency.exponentialRampToValueAtTime(360, now + 1.45);
+
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.72, now + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.32, now + 0.6);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.65);
+
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(masterGain);
+    src.start(now);
+    src.stop(now + 1.7);
+
+    const lowOsc = audioCtx.createOscillator();
+    const lowG = audioCtx.createGain();
+    lowOsc.type = 'sine';
+    lowOsc.frequency.setValueAtTime(180, now);
+    lowOsc.frequency.exponentialRampToValueAtTime(56, now + 0.45);
+    lowG.gain.setValueAtTime(0.34, now);
+    lowG.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    lowOsc.connect(lowG);
+    lowG.connect(masterGain);
+    lowOsc.start(now);
+    lowOsc.stop(now + 0.5);
+
+    for (let i = 0; i < 16; i++) {
+      const delay = 0.04 + i * 0.07 + Math.random() * 0.05;
+      const bOsc = audioCtx.createOscillator();
+      const bG = audioCtx.createGain();
+      bOsc.type = 'sine';
+      const f0 = 250 + Math.random() * 460;
+      bOsc.frequency.setValueAtTime(f0, now + delay);
+      bOsc.frequency.exponentialRampToValueAtTime(f0 * 1.9, now + delay + 0.085);
+      bG.gain.setValueAtTime(0.001, now + delay);
+      bG.gain.linearRampToValueAtTime(0.14 * (1 - i / 20), now + delay + 0.012);
+      bG.gain.exponentialRampToValueAtTime(0.0008, now + delay + 0.095);
+      bOsc.connect(bG);
+      bG.connect(masterGain);
+      bOsc.start(now + delay);
+      bOsc.stop(now + delay + 0.11);
+    }
+  }
+
+  function playNewGlassSound() {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    const notes = [523.25, 659.25, 783.99];
+    notes.forEach((freq, idx) => {
+      const osc = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      osc.type = 'sine';
+      const t = now + idx * 0.07;
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.08, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.24);
+      osc.connect(g);
+      g.connect(masterGain);
+      osc.start(t);
+      osc.stop(t + 0.25);
+    });
+  }
+
+  // =========================================================================
+  // 10 Distinct Jewel Glass Marble Colors (8+ colors simultaneously on tray)
+  // =========================================================================
+  const MARBLE_PALETTE = [
+    { core: '#ff2e55', light: '#ff9eb0', dark: '#9e0825', ribbon: '#fff0f3' }, // 0. Ruby Red
+    { core: '#1e74ff', light: '#99c4ff', dark: '#083396', ribbon: '#e6f2ff' }, // 1. Cobalt Blue
+    { core: '#14c268', light: '#8ef5be', dark: '#066b36', ribbon: '#e8fff2' }, // 2. Emerald Green
+    { core: '#ffaa12', light: '#ffe18c', dark: '#ad5e00', ribbon: '#fff9e6' }, // 3. Amber Gold
+    { core: '#9442ff', light: '#d6b3ff', dark: '#4d0fa1', ribbon: '#f5ebff' }, // 4. Amethyst Purple
+    { core: '#0ec4d9', light: '#9bf3fc', dark: '#046673', ribbon: '#e6fcff' }, // 5. Turquoise Aqua
+    { core: '#ff5c9e', light: '#ffb8d5', dark: '#a81450', ribbon: '#fff0f7' }, // 6. Coral Pink
+    { core: '#7ed115', light: '#ccf78d', dark: '#427503', ribbon: '#f6ffe6' }, // 7. Lime Chartreuse
+    { core: '#ff661f', light: '#ffb996', dark: '#a32f00', ribbon: '#fff1eb' }, // 8. Sunset Orange
+    { core: '#4c52ff', light: '#b3b6ff', dark: '#1a1e94', ribbon: '#ededff' }  // 9. Indigo Berry
+  ];
+
+  // Marble Size Tiers (Small, Medium, Large) with clearly different volume displacement
+  const SIZE_TIERS = [
+    { id: 'S', radius: 16, volume: 9.5,  sizeNorm: 0.15 },
+    { id: 'M', radius: 24, volume: 21.0, sizeNorm: 0.55 },
+    { id: 'L', radius: 34, volume: 38.5, sizeNorm: 1.00 }
+  ];
+
+  // =========================================================================
+  // Glass Geometry (Central & >50% Screen Height: 546px / 1024px = 53.3%)
+  // =========================================================================
+  const GLASS = {
+    baseCx: 632,
+    rimY: 288,
+    bottomY: 834,
+    height: 546,
+    topR: 152,
+    bottomR: 114,
+    wallThick: 9,
+    slideOffsetX: 0,
+    tiltAngle: 0
+  };
+
+  function glassRadiusAtY(y) {
+    const t = Math.max(0, Math.min(1, (y - GLASS.rimY) / GLASS.height));
+    return GLASS.topR + (GLASS.bottomR - GLASS.topR) * t;
+  }
+
+  // =========================================================================
+  // Background Clouds & Idle Environment
+  // =========================================================================
+  const clouds = [
+    { x: 110, y: 195, scale: 0.85, speed: 11 },
+    { x: 270, y: 265, scale: 0.65, speed: 7.5 },
+    { x: 40,  y: 330, scale: 0.72, speed: 9.2 },
+    { x: 340, y: 175, scale: 0.55, speed: 6.0 }
+  ];
+
+  // =========================================================================
+  // 12 Table Items (10+ items; clearly float, bob, drift & tilt in expanding puddles)
+  // =========================================================================
+  const tableItems = [
+    // Left side items (6)
+    { id: 'vase',       x: 118, y: 744, baseRot: 0,     hitR: 58, floatLift: 9,  bobAmp: 3.5, tipMax: 0.14, pushMax: 10, pitch: 420 },
+    { id: 'plate',      x: 285, y: 816, baseRot: 0,     hitR: 68, floatLift: 15, bobAmp: 5.5, tipMax: 0.12, pushMax: 18, pitch: 680 },
+    { id: 'biscuit',    x: 322, y: 802, baseRot: 0.1,   hitR: 32, floatLift: 24, bobAmp: 8.5, tipMax: 0.38, pushMax: 28, pitch: 520 },
+    { id: 'apple',      x: 426, y: 782, baseRot: 0,     hitR: 42, floatLift: 22, bobAmp: 7.5, tipMax: -0.34, pushMax: 24, pitch: 380 },
+    { id: 'napkin',     x: 165, y: 914, baseRot: -0.08, hitR: 56, floatLift: 10, bobAmp: 4.0, tipMax: -0.15, pushMax: 14, pitch: 300 },
+    { id: 'strawberry', x: 360, y: 912, baseRot: 0.2,   hitR: 30, floatLift: 23, bobAmp: 8.0, tipMax: 0.46, pushMax: 28, pitch: 600 },
+    // Right side items (6)
+    { id: 'teacup',     x: 880, y: 778, baseRot: 0,     hitR: 50, floatLift: 19, bobAmp: 6.8, tipMax: 0.45, pushMax: 22, pitch: 760 },
+    { id: 'spoon',      x: 862, y: 904, baseRot: 0.22,  hitR: 48, floatLift: 17, bobAmp: 6.2, tipMax: 0.40, pushMax: 24, pitch: 920 },
+    { id: 'fork',       x: 952, y: 916, baseRot: -0.18, hitR: 48, floatLift: 16, bobAmp: 6.0, tipMax: -0.36, pushMax: 22, pitch: 980 },
+    { id: 'banana',     x: 1054, y: 806, baseRot: -0.15, hitR: 58, floatLift: 23, bobAmp: 8.0, tipMax: 0.34, pushMax: 26, pitch: 360 },
+    { id: 'orange',     x: 1208, y: 794, baseRot: 0,     hitR: 42, floatLift: 22, bobAmp: 7.5, tipMax: -0.35, pushMax: 25, pitch: 400 },
+    { id: 'duck',       x: 1126, y: 918, baseRot: 0,     hitR: 44, floatLift: 27, bobAmp: 9.5, tipMax: 0.25, pushMax: 30, pitch: 640 }
+  ].map(item => ({
+    ...item,
+    dx: 0,
+    dy: 0,
+    vx: 0,
+    vy: 0,
+    rot: item.baseRot,
+    vRot: 0,
+    restOffsetX: 0,  // Persistent slight drift when floated by water
+    wetness: 0,      // Accumulates across rounds & stays!
+    submerged: 0,    // 0 -> 1 how deeply inside persistent puddle
+    hopPhase: Math.random() * Math.PI * 2,
+    tapBounce: 0
+  }));
+
+  // =========================================================================
+  // Persistent Accumulations
+  // 1) Top Thin Collection Band: Safe Marbles queued 1-by-1 left-to-right + Record Stars
+  // 2) Table Puddle Layers & Wet Stains & 35..120 Droplets persisting & expanding across glasses
+  // =========================================================================
+  let safeMarblesCurrent = []; // Each entry: { colorIndex, tierIndex, popScale }
+  const pastRoundCounts = [];
+  let bestMarbleRecord = 0;
+  let overflowCount = 0;
+
+  // Main central expanding puddle + organic lobes that NEVER disappear between glasses
+  const mainPuddle = {
+    x: GLASS.baseCx,
+    y: GLASS.bottomY + 10,
+    rx: 0,
+    ry: 0,
+    targetRx: 0,
+    targetRy: 0,
+    stainRx: 0,
+    stainRy: 0
+  };
+  const puddleLobes = [];        // Satellite connected puddle pools that persist & expand each overflow
+  const persistentDroplets = []; // Grows to 40..120 glistening water beads across the table
+
+  // =========================================================================
+  // FIX #2: Compact Non-Intrusive Marble Tray with 9 Marbles (9 Colors + Mixed S/M/L Sizes)
+  // =========================================================================
+  const TRAY = { x: 998, y: 176, w: 286, h: 274 };
+  // 3x3 well-spaced layout mixing Large, Medium, and Small marbles simultaneously
+  const rackSlots = [
+    { x: 1052, y: 226, tierIndex: 2, marble: null, popScale: 1 }, // L
+    { x: 1141, y: 222, tierIndex: 0, marble: null, popScale: 1 }, // S
+    { x: 1228, y: 228, tierIndex: 1, marble: null, popScale: 1 }, // M
+
+    { x: 1048, y: 312, tierIndex: 0, marble: null, popScale: 1 }, // S
+    { x: 1141, y: 312, tierIndex: 2, marble: null, popScale: 1 }, // L
+    { x: 1232, y: 312, tierIndex: 0, marble: null, popScale: 1 }, // S
+
+    { x: 1052, y: 398, tierIndex: 1, marble: null, popScale: 1 }, // M
+    { x: 1141, y: 398, tierIndex: 1, marble: null, popScale: 1 }, // M
+    { x: 1228, y: 396, tierIndex: 2, marble: null, popScale: 1 }  // L
+  ];
+
+  let nextSizeCycle = 0;
+  function pickUnusedOrLeastUsedColor() {
+    const counts = new Array(MARBLE_PALETTE.length).fill(0);
+    for (const s of rackSlots) {
+      if (s.marble) counts[s.marble.colorIndex]++;
+    }
+    let minCount = Infinity;
+    for (let c = 0; c < MARBLE_PALETTE.length; c++) {
+      if (counts[c] < minCount) minCount = counts[c];
+    }
+    const candidates = [];
+    for (let c = 0; c < MARBLE_PALETTE.length; c++) {
+      if (counts[c] === minCount) candidates.push(c);
+    }
+    return candidates[Math.floor(Math.random() * candidates.length)];
+  }
+
+  function createRackMarble(preferredTier) {
+    const tierIdx = (typeof preferredTier === 'number')
+      ? preferredTier
+      : ((nextSizeCycle++) % 3);
+    const tier = SIZE_TIERS[tierIdx];
+    return {
+      tierIndex: tierIdx,
+      r: tier.radius,
+      volume: tier.volume,
+      sizeNorm: tier.sizeNorm,
+      colorIndex: pickUnusedOrLeastUsedColor(),
+      swirlAngle: Math.random() * Math.PI * 2
+    };
+  }
+
+  // Initialize all 9 slots with 9 distinct colors and mixed S/M/L sizes
+  rackSlots.forEach((slot, idx) => {
+    const tier = SIZE_TIERS[slot.tierIndex];
+    slot.marble = {
+      tierIndex: slot.tierIndex,
+      r: tier.radius,
+      volume: tier.volume,
+      sizeNorm: tier.sizeNorm,
+      colorIndex: idx % MARBLE_PALETTE.length,
+      swirlAngle: Math.random() * Math.PI * 2
+    };
+  });
+
+  // =========================================================================
+  // Round & Water Dome / Concentric Ripple State
+  // =========================================================================
+  let gameState = 'PLAYING'; // 'PLAYING', 'CRITICAL', 'OVERFLOWING', 'TRANSITION_OUT', 'TRANSITION_IN'
+  let stateTimer = 0;
+
+  let limitVolume = 120;
+  let currentVolume = 0;
+  let targetVolume = 0;
+  let overflowDrainLevel = 0;
+  let domeBounce = 0;
+  let domeBounceV = 0;
+
+  const fallingMarbles = [];
+  const settledMarbles = [];
+  const underwaterBubbles = [];
+  const splashDroplets = [];
+  const rimSweatDrops = [];
+  const recordSparkles = [];
+  const domeRipples = [];    // Smooth concentric ripples on top of the water dome (NO spiky teeth!)
+  const waterfallStreams = []; // Multi-stream water pouring from rim onto the table puddle
+
+  let floodWaveProgress = 0;
+  let floodActive = false;
+  let flowerShakeImpulse = 0;
+  let rimSweatCooldown = 2.4;
+  let tensionRippleTimer = 0;
+  let dropCooldown = 0;
+
+  function resetGlassRound() {
+    limitVolume = 98 + Math.random() * 64;
+    currentVolume = 0;
+    targetVolume = 0;
+    overflowDrainLevel = 0;
+    domeBounce = 0;
+    domeBounceV = 0;
+    safeMarblesCurrent = [];
+    fallingMarbles.length = 0;
+    settledMarbles.length = 0;
+    underwaterBubbles.length = 0;
+    rimSweatDrops.length = 0;
+    domeRipples.length = 0;
+    waterfallStreams.length = 0;
+    floodActive = false;
+    floodWaveProgress = 0;
+  }
+  resetGlassRound();
+
+  function spawnDomeRipple(normX, strength = 1) {
+    domeRipples.push({
+      ox: Math.max(-0.55, Math.min(0.55, normX)) * 0.45,
+      oy: (Math.random() - 0.5) * 0.2,
+      progress: 0.04,
+      speed: 1.05 + strength * 0.35,
+      alpha: Math.min(0.95, 0.5 + strength * 0.35),
+      lineW: 1.8 + strength * 1.1
+    });
+  }
+
+  // =========================================================================
+  // Check if a point on the table is covered by persistent puddles
+  // =========================================================================
+  function getPuddleCoverageAt(px, py) {
+    let cov = 0;
+    if (mainPuddle.rx > 10 && mainPuddle.ry > 5) {
+      const dx = (px - mainPuddle.x) / mainPuddle.rx;
+      const dy = (py - mainPuddle.y) / mainPuddle.ry;
+      const d = dx * dx + dy * dy;
+      if (d < 1.15) {
+        cov = Math.max(cov, Math.min(1, (1.15 - d) * 1.4));
+      }
+    }
+    for (const lb of puddleLobes) {
+      if (lb.rx > 8 && lb.ry > 4) {
+        const dx = (px - lb.x) / lb.rx;
+        const dy = (py - lb.y) / lb.ry;
+        const d = dx * dx + dy * dy;
+        if (d < 1.15) {
+          cov = Math.max(cov, Math.min(1, (1.15 - d) * 1.4));
+        }
+      }
+    }
+    return cov;
+  }
+
+  // =========================================================================
+  // Input Handling (Tap to Drop + Drag & Release)
+  // =========================================================================
+  let activeDrag = null;
+
+  function toLogical(clientX, clientY) {
+    return {
+      x: (clientX - offsetX) / viewScale,
+      y: (clientY - offsetY) / viewScale
+    };
+  }
+
+  function canDropNow() {
+    if (gameState !== 'PLAYING') return false;
+    if (targetVolume >= limitVolume) return false;
+    return true;
+  }
+
+  function launchMarbleArc(marble, fromX, fromY) {
+    const targetX = GLASS.baseCx + (Math.random() * 80 - 40);
+    const peakY = Math.min(fromY, GLASS.rimY) - 115;
+    const gravity = 1950;
+    const upH = Math.max(36, fromY - peakY);
+    const vy0 = -Math.sqrt(2 * gravity * upH);
+    const tUp = -vy0 / gravity;
+    const downH = Math.max(30, (GLASS.rimY - 28) - peakY);
+    const tDown = Math.sqrt((2 * downH) / gravity);
+    const totalT = tUp + tDown;
+    const vx0 = (targetX - fromX) / totalT;
+
+    fallingMarbles.push({
+      ...marble,
+      x: fromX,
+      y: fromY,
+      vx: vx0,
+      vy: vy0,
+      gravity,
+      enteredWater: false
+    });
+    dropCooldown = 0.13;
+  }
+
+  function releaseDraggedMarble(marble, x, y) {
+    const clampedX = Math.max(
+      GLASS.baseCx - GLASS.topR + marble.r + 12,
+      Math.min(GLASS.baseCx + GLASS.topR - marble.r - 12, x)
+    );
+    const startY = Math.min(y, GLASS.rimY - marble.r - 6);
+    const pullVx = (clampedX - x) * 5.5;
+    fallingMarbles.push({
+      ...marble,
+      x: Math.abs(x - GLASS.baseCx) > GLASS.topR - marble.r - 8 ? (x * 0.35 + clampedX * 0.65) : x,
+      y: startY,
+      vx: Math.max(-240, Math.min(240, pullVx)),
+      vy: 40,
+      gravity: 1950,
+      enteredWater: false
+    });
+    dropCooldown = 0.11;
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    ensureAudio();
+    const pt = toLogical(e.clientX, e.clientY);
+
+    if (!activeDrag) {
+      // Find closest marble slot within generous touch radius so 5yo taps never miss
+      let bestSlot = null;
+      let bestDistSq = Infinity;
+      for (const slot of rackSlots) {
+        if (!slot.marble) continue;
+        const dx = pt.x - slot.x;
+        const dy = pt.y - slot.y;
+        const hitR = Math.max(46, slot.marble.r + 16);
+        const dSq = dx * dx + dy * dy;
+        if (dSq <= hitR * hitR && dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestSlot = slot;
+        }
+      }
+
+      if (bestSlot) {
+        if (!canDropNow()) {
+          bestSlot.popScale = 1.22;
+          playPickupSound(bestSlot.marble.sizeNorm);
+          return;
+        }
+        const picked = bestSlot.marble;
+        bestSlot.marble = null;
+        activeDrag = {
+          pointerId: e.pointerId,
+          slot: bestSlot,
+          marble: picked,
+          x: pt.x,
+          y: pt.y,
+          startX: pt.x,
+          startY: pt.y,
+          startTime: performance.now()
+        };
+        playPickupSound(picked.sizeNorm);
+        try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+        return;
+      }
+    }
+
+    // Harmless playful tap on glass -> gentle clink & smooth concentric ripple
+    const gCx = GLASS.baseCx + GLASS.slideOffsetX;
+    if (
+      pt.x > gCx - GLASS.topR &&
+      pt.x < gCx + GLASS.topR &&
+      pt.y > GLASS.rimY - 55 &&
+      pt.y < GLASS.bottomY
+    ) {
+      playGlassClink(0.8);
+      domeBounceV += 45;
+      spawnDomeRipple((pt.x - gCx) / GLASS.topR, 0.7);
+      return;
+    }
+
+    // Harmless playful tap on table items
+    for (const item of tableItems) {
+      const ix = item.x + item.restOffsetX + item.dx;
+      const iy = item.y + item.dy;
+      const dx = pt.x - ix;
+      const dy = pt.y - iy;
+      if (dx * dx + dy * dy <= (item.hitR + 18) * (item.hitR + 18)) {
+        item.tapBounce = -12;
+        item.vRot += (Math.random() - 0.5) * 2.4;
+        if (item.id === 'vase') flowerShakeImpulse = 1.2;
+        playObjectTap(item.pitch);
+        return;
+      }
+    }
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!activeDrag || activeDrag.pointerId !== e.pointerId) return;
+    const pt = toLogical(e.clientX, e.clientY);
+    activeDrag.x = pt.x;
+    activeDrag.y = pt.y - 12;
+  });
+
+  function finishPointer(e, cancelled = false) {
+    if (!activeDrag || activeDrag.pointerId !== e.pointerId) return;
+    const drag = activeDrag;
+    activeDrag = null;
+
+    if (cancelled || !canDropNow()) {
+      drag.slot.marble = drag.marble;
+      drag.slot.popScale = 1.18;
+      return;
+    }
+
+    const pt = toLogical(e.clientX, e.clientY);
+    const moveDist = Math.hypot(pt.x - drag.startX, pt.y - drag.startY);
+    const elapsed = performance.now() - drag.startTime;
+
+    // 1) Quick TAP -> launch smooth arc into glass and replenish slot with mixed size & fresh color
+    if (moveDist < 34 && elapsed < 460 && dropCooldown <= 0) {
+      launchMarbleArc(drag.marble, drag.slot.x, drag.slot.y);
+      // Replenish keeping S/M/L variety rich across the 9 slots
+      const nextTier = (drag.slot.tierIndex + (Math.random() < 0.35 ? 1 : 0)) % 3;
+      drag.slot.marble = createRackMarble(nextTier);
+      drag.slot.popScale = 0.2;
+      return;
+    }
+
+    // 2) DRAG & RELEASE over/near glass
+    const nearGlassX = Math.abs(drag.x - GLASS.baseCx) < GLASS.topR + 165;
+    const aboveBottomY = drag.y < GLASS.bottomY - 25;
+
+    if (nearGlassX && aboveBottomY) {
+      releaseDraggedMarble(drag.marble, drag.x, drag.y);
+      const nextTier = (drag.slot.tierIndex + (Math.random() < 0.35 ? 1 : 0)) % 3;
+      drag.slot.marble = createRackMarble(nextTier);
+      drag.slot.popScale = 0.2;
+    } else {
+      drag.slot.marble = drag.marble;
+      drag.slot.popScale = 1.2;
+    }
+  }
+
+  canvas.addEventListener('pointerup', (e) => finishPointer(e, false));
+  canvas.addEventListener('pointercancel', (e) => finishPointer(e, true));
+
+  // =========================================================================
+  // Water Entry, Dome Swell & Overflow Table Flood Chain Reaction
+  // =========================================================================
+  function spawnWaterEntryEffects(m, willOverflow) {
+    const normX = Math.max(-0.85, Math.min(0.85, (m.x - GLASS.baseCx) / GLASS.topR));
+    // Smooth elastic dome bounce & concentric surface ripples proportional to marble size!
+    domeBounceV += 95 + m.sizeNorm * 165;
+    spawnDomeRipple(normX, 0.7 + m.sizeNorm * 0.8);
+    if (m.sizeNorm > 0.4) {
+      setTimeout(() => {
+        if (gameState === 'PLAYING' || gameState === 'CRITICAL') {
+          spawnDomeRipple(normX * 0.6, 0.5 + m.sizeNorm * 0.5);
+        }
+      }, 95);
+    }
+
+    const dropCount = willOverflow ? 12 : (4 + Math.floor(m.sizeNorm * 5));
+    for (let i = 0; i < dropCount; i++) {
+      const ang = -Math.PI * (0.2 + Math.random() * 0.6);
+      const spd = 145 + Math.random() * (175 + m.sizeNorm * 140);
+      splashDroplets.push({
+        x: m.x + (Math.random() - 0.5) * m.r,
+        y: GLASS.rimY - 10,
+        vx: Math.cos(ang) * spd * 0.7,
+        vy: Math.sin(ang) * spd,
+        r: 3.5 + Math.random() * 4.5,
+        returnToGlass: !willOverflow && Math.random() < 0.78,
+        targetTableY: 785 + Math.random() * 175
+      });
+    }
+
+    const bubCount = 4 + Math.floor(m.sizeNorm * 6);
+    for (let i = 0; i < bubCount; i++) {
+      underwaterBubbles.push({
+        x: m.x + (Math.random() - 0.5) * m.r * 1.1,
+        y: GLASS.rimY + 18 + Math.random() * 24,
+        r: 2.5 + Math.random() * 4.5,
+        vy: -55 - Math.random() * 65,
+        wobble: Math.random() * Math.PI * 2
+      });
+    }
+
+    if (!willOverflow && (currentVolume / limitVolume > 0.35 || Math.random() < 0.4)) {
+      spawnRimSweatDrop();
+    }
+  }
+
+  function spawnRimSweatDrop() {
+    if (rimSweatDrops.length > 8) return;
+    const side = Math.random() < 0.5 ? -1 : 1;
+    rimSweatDrops.push({
+      side,
+      progress: 0,
+      speed: 0.06 + Math.random() * 0.08,
+      swell: 0,
+      r: 4.5 + Math.random() * 3.0
+    });
+  }
+
+  function triggerOverflow() {
+    gameState = 'OVERFLOWING';
+    stateTimer = 0;
+    floodActive = true;
+    floodWaveProgress = 0.01;
+    flowerShakeImpulse = 2.5;
+    overflowCount++;
+
+    playOverflowSplash();
+
+    // Create 7 visible pouring water streams around the glass rim cascading onto the table!
+    waterfallStreams.length = 0;
+    const streamOffsets = [-1.0, -0.74, -0.42, 0.0, 0.42, 0.74, 1.0];
+    for (const sOff of streamOffsets) {
+      waterfallStreams.push({
+        rimNormX: sOff,
+        widthTop: 22 + Math.random() * 16,
+        widthBot: 38 + Math.random() * 26,
+        reachProgress: 0,
+        speed: 3.1 + Math.random() * 0.7,
+        foamPhase: Math.random() * Math.PI * 2
+      });
+    }
+
+    // 82 airborne water droplets splashing outward onto the table (Requirement: 30+ droplets)
+    for (let i = 0; i < 82; i++) {
+      const side = (i % 2 === 0 ? -1 : 1) * (0.3 + Math.random() * 0.9);
+      const startX = GLASS.baseCx + side * (GLASS.topR * 0.88);
+      const startY = GLASS.rimY - 14 + Math.random() * 28;
+      splashDroplets.push({
+        x: startX,
+        y: startY,
+        vx: side * (165 + Math.random() * 470),
+        vy: -130 - Math.random() * 320,
+        r: 4.5 + Math.random() * 8.5,
+        returnToGlass: false,
+        targetTableY: 735 + Math.random() * 255
+      });
+    }
+
+    // FIX #4: Visibly expand the persistent main table puddle & wet stain ring every single overflow!
+    // Never resets between glasses — accumulates wider and deeper across the table each round!
+    const nextRx = Math.min(685, 315 + overflowCount * 96);
+    const nextRy = Math.min(168, 78 + overflowCount * 22);
+    if (mainPuddle.targetRx === 0) {
+      mainPuddle.rx = 65;
+      mainPuddle.ry = 20;
+    }
+    mainPuddle.targetRx = nextRx;
+    mainPuddle.targetRy = nextRy;
+    mainPuddle.stainRx = Math.max(mainPuddle.stainRx, nextRx + 26);
+    mainPuddle.stainRy = Math.max(mainPuddle.stainRy, nextRy + 14);
+
+    // Grow existing puddle lobes and add new persistent puddle pools reaching table items!
+    for (const lb of puddleLobes) {
+      lb.targetRx = Math.min(260, lb.targetRx * 1.24 + 18);
+      lb.targetRy = Math.min(82, lb.targetRy * 1.22 + 6);
+    }
+
+    // Target specific table items so water visibly pools underneath plates, fruit, duck, spoons, etc.
+    const itemPoolTargets = tableItems.filter((_, idx) =>
+      overflowCount === 1 ? (idx % 2 === 1 || idx === 1 || idx === 6) : true
+    );
+    for (let k = 0; k < Math.min(5, itemPoolTargets.length); k++) {
+      if (puddleLobes.length >= 18) break;
+      const it = itemPoolTargets[(overflowCount * 3 + k * 2) % itemPoolTargets.length];
+      puddleLobes.push({
+        x: it.x + (Math.random() - 0.5) * 40,
+        y: it.y + 12 + (Math.random() - 0.5) * 16,
+        rx: 12,
+        ry: 5,
+        targetRx: 105 + Math.random() * 85,
+        targetRy: 34 + Math.random() * 24,
+        seed: Math.random() * 10
+      });
+    }
+
+    // Accumulate 42 persistent glistening water beads on 1st overflow, +18 on every subsequent overflow
+    const addDrops = persistentDroplets.length === 0 ? 42 : 18;
+    for (let i = 0; i < addDrops; i++) {
+      if (persistentDroplets.length >= 125) break;
+      persistentDroplets.push({
+        x: 65 + Math.random() * 1235,
+        y: 728 + Math.random() * 270,
+        r: 4.2 + Math.random() * 7.8,
+        scale: 0.05,
+        phase: Math.random() * Math.PI * 2
+      });
+    }
+
+    for (let i = 0; i < 6; i++) {
+      rimSweatDrops.push({
+        side: i % 2 === 0 ? -1 : 1,
+        progress: Math.random() * 0.22,
+        speed: 0.36 + Math.random() * 0.25,
+        swell: 1,
+        r: 6 + Math.random() * 3
+      });
+    }
+  }
+
+  function recordCompletedRound() {
+    const safeCount = safeMarblesCurrent.length;
+    if (safeCount > bestMarbleRecord) {
+      bestMarbleRecord = safeCount;
+    }
+    pastRoundCounts.push(safeCount);
+    if (pastRoundCounts.length > 10) pastRoundCounts.shift();
+  }
+
+  // =========================================================================
+  // Main Update Loop
+  // =========================================================================
+  let lastTime = performance.now();
+  let globalTime = 0;
+
+  function update(dt) {
+    globalTime += dt;
+    if (dropCooldown > 0) dropCooldown -= dt;
+
+    // 1. Idle Moving Clouds
+    for (const c of clouds) {
+      c.x += c.speed * dt;
+      if (c.x > 460) c.x = -70;
+    }
+
+    // 2. Flower sway decay
+    if (flowerShakeImpulse > 0) {
+      flowerShakeImpulse = Math.max(0, flowerShakeImpulse - dt * 1.1);
+    }
+
+    // 3. Tray slot pop-in & Top band marble pop-in
+    for (const slot of rackSlots) {
+      slot.popScale += (1 - slot.popScale) * Math.min(1, dt * 12);
+    }
+    for (const sm of safeMarblesCurrent) {
+      sm.popScale += (1 - sm.popScale) * Math.min(1, dt * 14);
+    }
+
+    // 4. Periodic Rim Sweat Droplet
+    if (gameState === 'PLAYING') {
+      const ratio = Math.min(1, currentVolume / limitVolume);
+      rimSweatCooldown -= dt * (1 + ratio * 3.2);
+      if (rimSweatCooldown <= 0) {
+        spawnRimSweatDrop();
+        rimSweatCooldown = 2.6 + Math.random() * 2.4;
+      }
+    }
+
+    for (let i = rimSweatDrops.length - 1; i >= 0; i--) {
+      const d = rimSweatDrops[i];
+      if (d.swell < 1) {
+        d.swell = Math.min(1, d.swell + dt * 2.4);
+      } else {
+        d.progress += d.speed * dt;
+        d.speed += 0.22 * dt;
+      }
+      if (d.progress >= 1) rimSweatDrops.splice(i, 1);
+    }
+
+    // 5. Smooth Water Dome Volume Swell & Elastic Dome Bounce
+    if (gameState === 'PLAYING' || gameState === 'CRITICAL') {
+      currentVolume += (targetVolume - currentVolume) * Math.min(1, dt * 10.5);
+    } else if (gameState === 'OVERFLOWING') {
+      overflowDrainLevel = Math.min(84, overflowDrainLevel + dt * 96);
+    }
+
+    const springK = 140;
+    const damping = 9.5;
+    domeBounceV += (-domeBounce * springK - domeBounceV * damping) * dt;
+    domeBounce += domeBounceV * dt;
+
+    // 6. Smooth Concentric Ripples on the Plump Dome (FIX #3: Fast fine concentric ripples near limit!)
+    const tensionRatio = Math.min(1.1, currentVolume / limitVolume);
+    if (gameState === 'PLAYING' || gameState === 'CRITICAL') {
+      if (tensionRatio >= 0.50) {
+        // As water approaches limit, emit rapid fine concentric tension ripples automatically
+        const closeness = Math.min(1, (tensionRatio - 0.50) / 0.48);
+        const interval = 0.36 - closeness * 0.27; // Speeds up from 0.36s -> 0.09s!
+        tensionRippleTimer -= dt;
+        if (tensionRippleTimer <= 0) {
+          spawnDomeRipple((Math.random() - 0.5) * 0.25, 0.35 + closeness * 0.55);
+          tensionRippleTimer = interval;
+        }
+      } else {
+        // Occasional gentle idle breathing ripple
+        tensionRippleTimer -= dt;
+        if (tensionRippleTimer <= 0) {
+          spawnDomeRipple(0, 0.25);
+          tensionRippleTimer = 2.2;
+        }
+      }
+    }
+
+    for (let i = domeRipples.length - 1; i >= 0; i--) {
+      const rp = domeRipples[i];
+      const speedBoost = tensionRatio >= 0.55 ? (1 + (tensionRatio - 0.55) * 1.6) : 1;
+      rp.progress += rp.speed * speedBoost * dt;
+      if (rp.progress >= 1.0) {
+        domeRipples.splice(i, 1);
+      }
+    }
+
+    // 7. Waterfall Streams pouring from glass rim onto table puddle
+    for (const st of waterfallStreams) {
+      st.reachProgress = Math.min(1, st.reachProgress + st.speed * dt);
+    }
+
+    // 8. Falling Marbles
+    const curRatio = Math.min(1.08, currentVolume / limitVolume);
+    const curDomeH = 12 + Math.pow(curRatio, 0.82) * 66;
+    const surfaceEntryY = GLASS.rimY - curDomeH * 0.65;
+
+    for (let i = fallingMarbles.length - 1; i >= 0; i--) {
+      const m = fallingMarbles[i];
+      m.vy += m.gravity * dt;
+      m.x += m.vx * dt;
+      m.y += m.vy * dt;
+
+      if (m.y > GLASS.rimY - 95) {
+        const minX = GLASS.baseCx - GLASS.topR + m.r + 12;
+        const maxX = GLASS.baseCx + GLASS.topR - m.r - 12;
+        if (m.x < minX) { m.x = minX; m.vx = Math.abs(m.vx) * 0.3; }
+        if (m.x > maxX) { m.x = maxX; m.vx = -Math.abs(m.vx) * 0.3; }
+      }
+
+      if (!m.enteredWater && m.y + m.r * 0.35 >= surfaceEntryY) {
+        m.enteredWater = true;
+        const nextVol = targetVolume + m.volume;
+        const willOverflow = nextVol >= limitVolume;
+        targetVolume = nextVol;
+
+        const newRatio = Math.min(1.1, targetVolume / limitVolume);
+        playWaterPlop(m.sizeNorm, newRatio);
+        spawnWaterEntryEffects(m, willOverflow);
+
+        if (!willOverflow) {
+          // FIX #1: Add dropped marble's exact color & size tier 1-by-1 left-to-right into top collection band!
+          safeMarblesCurrent.push({
+            colorIndex: m.colorIndex,
+            tierIndex: m.tierIndex,
+            popScale: 0.15
+          });
+          if (safeMarblesCurrent.length > bestMarbleRecord) {
+            bestMarbleRecord = safeMarblesCurrent.length;
+            for (let s = 0; s < 6; s++) {
+              recordSparkles.push({
+                x: 1180 + (Math.random() - 0.5) * 140,
+                y: 36 + (Math.random() - 0.5) * 24,
+                vx: (Math.random() - 0.5) * 90,
+                vy: -30 - Math.random() * 60,
+                life: 0.95,
+                r: 4.5 + Math.random() * 3.5
+              });
+            }
+          }
+        } else {
+          gameState = 'CRITICAL';
+          stateTimer = 0;
+        }
+
+        settledMarbles.push({
+          x: m.x,
+          y: m.y,
+          vx: m.vx * 0.35,
+          vy: Math.min(340, m.vy * 0.42),
+          r: m.r,
+          colorIndex: m.colorIndex,
+          swirlAngle: m.swirlAngle,
+          clinked: false
+        });
+        fallingMarbles.splice(i, 1);
+      }
+    }
+
+    // 9. Underwater Marbles Physics
+    const subSteps = 4;
+    const subDt = dt / subSteps;
+    for (let step = 0; step < subSteps; step++) {
+      for (let i = 0; i < settledMarbles.length; i++) {
+        const m = settledMarbles[i];
+        m.vy += 680 * subDt;
+        m.vx *= Math.pow(0.18, subDt);
+        m.vy *= Math.pow(0.22, subDt);
+        m.x += m.vx * subDt;
+        m.y += m.vy * subDt;
+        m.swirlAngle += m.vx * 0.008 * subDt;
+
+        const floorY = GLASS.bottomY - 16 - m.r;
+        if (m.y > floorY) {
+          if (!m.clinked && Math.abs(m.vy) > 45) {
+            m.clinked = true;
+            playGlassClink(Math.min(1, Math.abs(m.vy) / 220));
+          }
+          m.y = floorY;
+          m.vy = -m.vy * 0.18;
+          m.vx *= 0.85;
+        }
+
+        const innerR = glassRadiusAtY(m.y) - GLASS.wallThick - 4 - m.r;
+        const dxCenter = m.x - GLASS.baseCx;
+        if (dxCenter < -innerR) {
+          m.x = GLASS.baseCx - innerR;
+          m.vx = Math.abs(m.vx) * 0.25;
+        } else if (dxCenter > innerR) {
+          m.x = GLASS.baseCx + innerR;
+          m.vx = -Math.abs(m.vx) * 0.25;
+        }
+      }
+
+      for (let i = 0; i < settledMarbles.length; i++) {
+        for (let j = i + 1; j < settledMarbles.length; j++) {
+          const a = settledMarbles[i];
+          const b = settledMarbles[j];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const minDist = a.r + b.r + 0.8;
+          const distSq = dx * dx + dy * dy;
+          if (distSq < minDist * minDist && distSq > 0.0001) {
+            const dist = Math.sqrt(distSq);
+            const nx = dx / dist;
+            const ny = dy / dist;
+            const overlap = minDist - dist;
+
+            const ma = a.r * a.r;
+            const mb = b.r * b.r;
+            const invTotal = 1 / (ma + mb);
+            a.x -= nx * overlap * (mb * invTotal);
+            a.y -= ny * overlap * (mb * invTotal);
+            b.x += nx * overlap * (ma * invTotal);
+            b.y += ny * overlap * (ma * invTotal);
+
+            const rvx = b.vx - a.vx;
+            const rvy = b.vy - a.vy;
+            const velAlongNormal = rvx * nx + rvy * ny;
+            if (velAlongNormal < 0) {
+              if ((!a.clinked || !b.clinked) && Math.abs(velAlongNormal) > 55) {
+                a.clinked = true;
+                b.clinked = true;
+                playGlassClink(Math.min(1, Math.abs(velAlongNormal) / 240));
+              }
+              const restitution = 0.2;
+              const jImp = -(1 + restitution) * velAlongNormal * invTotal;
+              a.vx -= jImp * mb * nx;
+              a.vy -= jImp * mb * ny;
+              b.vx += jImp * ma * nx;
+              b.vy += jImp * ma * ny;
+            }
+          }
+        }
+      }
+    }
+
+    // 10. Underwater Bubbles
+    for (let i = underwaterBubbles.length - 1; i >= 0; i--) {
+      const b = underwaterBubbles[i];
+      b.y += b.vy * dt;
+      b.x += Math.sin(globalTime * 8 + b.wobble) * 18 * dt;
+      if (b.y <= GLASS.rimY + overflowDrainLevel + 4) {
+        underwaterBubbles.splice(i, 1);
+      }
+    }
+
+    // 11. Airborne Splash Droplets
+    for (let i = splashDroplets.length - 1; i >= 0; i--) {
+      const d = splashDroplets[i];
+      d.vy += 1280 * dt;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      if (d.returnToGlass && d.vy > 0 && d.y >= GLASS.rimY) {
+        splashDroplets.splice(i, 1);
+      } else if (d.y >= d.targetTableY) {
+        splashDroplets.splice(i, 1);
+      }
+    }
+
+    // 12. Persistent Expanding Puddle & Satellite Pools growth (FIX #4)
+    if (mainPuddle.targetRx > 0) {
+      mainPuddle.rx += (mainPuddle.targetRx - mainPuddle.rx) * Math.min(1, dt * 2.8);
+      mainPuddle.ry += (mainPuddle.targetRy - mainPuddle.ry) * Math.min(1, dt * 2.8);
+    }
+    for (const lb of puddleLobes) {
+      lb.rx += (lb.targetRx - lb.rx) * Math.min(1, dt * 2.8);
+      lb.ry += (lb.targetRy - lb.ry) * Math.min(1, dt * 2.8);
+    }
+    for (const pd of persistentDroplets) {
+      pd.scale += (1 - pd.scale) * Math.min(1, dt * 4.5);
+    }
+
+    // 13. Flood Wave & Table Objects Visibly Floating / Bobbing / Drifting in Puddles!
+    if (floodActive) {
+      floodWaveProgress = Math.min(1.4, floodWaveProgress + dt * 1.05);
+      const waveRadius = floodWaveProgress * 740;
+
+      for (const item of tableItems) {
+        const distFromGlass = Math.abs(item.x - GLASS.baseCx);
+        if (waveRadius >= distFromGlass && waveRadius - dt * 800 < distFromGlass + 48) {
+          const dir = item.x < GLASS.baseCx ? -1 : 1;
+          item.vx += dir * (85 + item.pushMax * 2.5);
+          item.vy -= 95 + item.floatLift * 3.2;
+          item.vRot += dir * item.tipMax * 5.2;
+          item.wetness = Math.min(1, item.wetness + 0.65);
+          item.restOffsetX = Math.max(-item.pushMax, Math.min(item.pushMax, item.restOffsetX + dir * (item.pushMax * 0.42)));
+        }
+      }
+    }
+
+    for (const item of tableItems) {
+      // Check live coverage by persistent puddles so surrounded items STAY visibly afloat & bobbing!
+      const puddleCov = getPuddleCoverageAt(item.x + item.restOffsetX, item.y + 10);
+      item.submerged = Math.max(item.submerged * 0.98, puddleCov);
+      if (puddleCov > 0.25) {
+        item.wetness = Math.max(item.wetness, Math.min(1, puddleCov));
+      }
+
+      item.vx += (-item.dx * 7.0) * dt;
+      item.vx *= Math.pow(0.08, dt);
+      item.dx = Math.max(-46, Math.min(46, item.dx + item.vx * dt));
+
+      // Buoyant upward lift + continuous gentle water bobbing when sitting in puddle
+      const activeFloat = Math.max(item.submerged, item.wetness * 0.65);
+      const targetFloatY = activeFloat > 0.08
+        ? -activeFloat * (item.floatLift + Math.sin(globalTime * 3.2 + item.hopPhase) * item.bobAmp)
+        : 0;
+
+      item.vy += ((targetFloatY + item.tapBounce - item.dy) * 22) * dt;
+      item.vy *= Math.pow(0.1, dt);
+      item.dy += item.vy * dt;
+      item.tapBounce *= Math.pow(0.02, dt);
+
+      // Gentle buoyant rocking angle while floating
+      const rockWave = activeFloat > 0.1
+        ? Math.sin(globalTime * 2.6 + item.hopPhase * 1.3) * (0.09 * activeFloat)
+        : 0;
+      const restingTilt = item.baseRot + item.tipMax * 0.65 * activeFloat + rockWave;
+      item.vRot += ((restingTilt - item.rot) * 16) * dt;
+      item.vRot *= Math.pow(0.1, dt);
+      item.rot += item.vRot * dt;
+    }
+
+    // 14. Sparkles
+    for (let i = recordSparkles.length - 1; i >= 0; i--) {
+      const s = recordSparkles[i];
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.life -= dt * 1.1;
+      if (s.life <= 0) recordSparkles.splice(i, 1);
+    }
+
+    // 15. Round State Machine
+    if (gameState === 'CRITICAL') {
+      stateTimer += dt;
+      if (stateTimer >= 0.22) {
+        triggerOverflow();
+      }
+    } else if (gameState === 'OVERFLOWING') {
+      stateTimer += dt;
+      if (stateTimer >= 3.2) {
+        recordCompletedRound();
+        gameState = 'TRANSITION_OUT';
+        stateTimer = 0;
+      }
+    } else if (gameState === 'TRANSITION_OUT') {
+      stateTimer += dt;
+      const t = Math.min(1, stateTimer / 0.55);
+      const ease = t * t;
+      GLASS.slideOffsetX = -920 * ease;
+      GLASS.tiltAngle = -0.08 * ease;
+      if (t >= 1) {
+        resetGlassRound();
+        GLASS.slideOffsetX = 920;
+        GLASS.tiltAngle = 0.06;
+        gameState = 'TRANSITION_IN';
+        stateTimer = 0;
+        playNewGlassSound();
+      }
+    } else if (gameState === 'TRANSITION_IN') {
+      stateTimer += dt;
+      const t = Math.min(1, stateTimer / 0.65);
+      const ease = 1 - Math.pow(1 - t, 3);
+      GLASS.slideOffsetX = 920 * (1 - ease);
+      GLASS.tiltAngle = 0.06 * (1 - ease);
+      if (t >= 1) {
+        GLASS.slideOffsetX = 0;
+        GLASS.tiltAngle = 0;
+        gameState = 'PLAYING';
+        stateTimer = 0;
+      }
+    }
+  }
+
+  // =========================================================================
+  // Vector Drawing Helpers (Zero Text!)
+  // =========================================================================
+  function drawRoundedRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawStar(cx, cy, outerR, innerR, fillStyle, strokeStyle) {
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const ang = -Math.PI / 2 + (i * Math.PI) / 5;
+      const rad = i % 2 === 0 ? outerR : innerR;
+      const px = cx + Math.cos(ang) * rad;
+      const py = cy + Math.sin(ang) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    if (fillStyle) {
+      ctx.fillStyle = fillStyle;
+      ctx.fill();
+    }
+    if (strokeStyle) {
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    }
+  }
+
+  function drawMarble(x, y, r, colorIndex, swirlAngle = 0, underwater = false) {
+    const pal = MARBLE_PALETTE[colorIndex % MARBLE_PALETTE.length];
+    ctx.save();
+    ctx.translate(x, y);
+
+    if (!underwater) {
+      ctx.fillStyle = 'rgba(40, 25, 10, 0.18)';
+      ctx.beginPath();
+      ctx.ellipse(2, r * 0.22, r * 0.96, r * 0.88, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const grad = ctx.createRadialGradient(-r * 0.32, -r * 0.32, r * 0.08, 0, 0, r);
+    grad.addColorStop(0, pal.light);
+    grad.addColorStop(0.52, pal.core);
+    grad.addColorStop(0.9, pal.dark);
+    grad.addColorStop(1, pal.light);
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.92, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.rotate(swirlAngle);
+    ctx.fillStyle = pal.ribbon;
+    ctx.globalAlpha = 0.55;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.72, -r * 0.15);
+    ctx.bezierCurveTo(-r * 0.2, -r * 0.65, r * 0.2, r * 0.65, r * 0.72, r * 0.15);
+    ctx.bezierCurveTo(r * 0.2, r * 0.22, -r * 0.2, -r * 0.22, -r * 0.72, -r * 0.15);
+    ctx.fill();
+    ctx.restore();
+
+    const caustic = ctx.createRadialGradient(r * 0.25, r * 0.38, 1, r * 0.25, r * 0.38, r * 0.55);
+    caustic.addColorStop(0, 'rgba(255,255,255,0.52)');
+    caustic.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = caustic;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+    ctx.beginPath();
+    ctx.ellipse(-r * 0.34, -r * 0.36, r * 0.28, r * 0.16, -0.65, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+    ctx.beginPath();
+    ctx.arc(-r * 0.12, -r * 0.56, r * 0.07, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (underwater) {
+      ctx.fillStyle = 'rgba(130, 220, 255, 0.16)';
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // Background & Sunlit Window
+  // =========================================================================
+  function drawBackgroundAndWindow() {
+    const wallGrad = ctx.createLinearGradient(0, 0, 0, 720);
+    wallGrad.addColorStop(0, '#fff7e8');
+    wallGrad.addColorStop(1, '#f4e3c8');
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(-500, -500, LW + 1000, 1220);
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.32)';
+    for (let x = -240; x < LW + 300; x += 88) {
+      ctx.fillRect(x, -200, 34, 920);
+    }
+
+    const wx = 78, wy = 136, ww = 316, wh = 340;
+
+    const beamGrad = ctx.createLinearGradient(wx, wy, wx + 650, wy + 680);
+    beamGrad.addColorStop(0, 'rgba(255, 250, 215, 0.36)');
+    beamGrad.addColorStop(1, 'rgba(255, 250, 215, 0)');
+    ctx.fillStyle = beamGrad;
+    ctx.beginPath();
+    ctx.moveTo(wx, wy + wh);
+    ctx.lineTo(wx + ww, wy);
+    ctx.lineTo(wx + ww + 440, 740);
+    ctx.lineTo(wx + 190, 740);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.save();
+    drawRoundedRect(wx, wy, ww, wh, 18);
+    ctx.clip();
+
+    const skyGrad = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+    skyGrad.addColorStop(0, '#7cd1ff');
+    skyGrad.addColorStop(1, '#c7f0ff');
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(wx, wy, ww, wh);
+
+    ctx.fillStyle = '#a8e38a';
+    ctx.beginPath();
+    ctx.arc(wx + 90, wy + wh + 55, 145, Math.PI, 0);
+    ctx.arc(wx + 260, wy + wh + 65, 160, Math.PI, 0);
+    ctx.fill();
+
+    for (const c of clouds) {
+      ctx.save();
+      ctx.translate(wx + c.x, c.y);
+      ctx.scale(c.scale, c.scale);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 26, 0, Math.PI * 2);
+      ctx.arc(24, -8, 30, 0, Math.PI * 2);
+      ctx.arc(52, 0, 24, 0, Math.PI * 2);
+      ctx.arc(25, 8, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+
+    ctx.strokeStyle = '#d9b38c';
+    ctx.lineWidth = 14;
+    drawRoundedRect(wx, wy, ww, wh, 18);
+    ctx.stroke();
+
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(wx + ww * 0.5, wy);
+    ctx.lineTo(wx + ww * 0.5, wy + wh);
+    ctx.moveTo(wx, wy + wh * 0.52);
+    ctx.lineTo(wx + ww, wy + wh * 0.52);
+    ctx.stroke();
+
+    ctx.fillStyle = '#c89b6e';
+    drawRoundedRect(wx - 16, wy + wh - 4, ww + 32, 22, 8);
+    ctx.fill();
+  }
+
+  // =========================================================================
+  // FIX #1: Thin Unobtrusive Top Collection Band
+  // Safe dropped marbles line up 1-by-1 from left to right in their exact jewel colors!
+  // =========================================================================
+  function drawThinCollectionBand() {
+    const bx = 68, by = 14, bw = 1230, bh = 48;
+    const cy = by + bh * 0.5;
+
+    // Subtle soft shadow
+    ctx.fillStyle = 'rgba(110, 68, 28, 0.10)';
+    drawRoundedRect(bx + 2, by + 4, bw, bh, 24);
+    ctx.fill();
+
+    // Slender warm wooden rail
+    const railGrad = ctx.createLinearGradient(bx, by, bx, by + bh);
+    railGrad.addColorStop(0, 'rgba(246, 224, 192, 0.94)');
+    railGrad.addColorStop(1, 'rgba(225, 189, 143, 0.94)');
+    ctx.fillStyle = railGrad;
+    drawRoundedRect(bx, by, bw, bh, 24);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(192, 144, 92, 0.8)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Recessed inner marble groove track on left-to-center (bx+56 .. bx+918)
+    const trackX = bx + 54;
+    const trackW = 862;
+    ctx.fillStyle = 'rgba(135, 86, 40, 0.18)';
+    drawRoundedRect(trackX, cy - 15, trackW, 30, 15);
+    ctx.fill();
+
+    // Small water-glass icon at left end of rail so child immediately grasps what this track collects
+    ctx.save();
+    ctx.translate(bx + 28, cy);
+    ctx.fillStyle = 'rgba(110, 205, 255, 0.65)';
+    ctx.beginPath();
+    ctx.moveTo(-10, -12);
+    ctx.lineTo(-8, 13);
+    ctx.lineTo(8, 13);
+    ctx.lineTo(10, -12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#3b95d4';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+
+    // Compute spacing so marbles line up cleanly 1-by-1 from left to right
+    const count = safeMarblesCurrent.length;
+    const maxSlots = Math.max(count, bestMarbleRecord, 12);
+    const stepX = Math.min(36, (trackW - 34) / Math.max(1, maxSlots));
+    const startX = trackX + 22;
+
+    // Subtle dim guide dots up to bestMarbleRecord so child can see where the record line is!
+    if (bestMarbleRecord > 0) {
+      for (let i = 0; i < bestMarbleRecord; i++) {
+        const gx = startX + i * stepX;
+        if (gx > trackX + trackW - 14) break;
+        ctx.fillStyle = i === bestMarbleRecord - 1
+          ? 'rgba(255, 196, 25, 0.45)'
+          : 'rgba(120, 75, 32, 0.16)';
+        ctx.beginPath();
+        ctx.arc(gx, cy, i === bestMarbleRecord - 1 ? 5.5 : 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Tiny golden record flag star right above the record position on the groove
+      const recX = Math.min(trackX + trackW - 14, startX + (bestMarbleRecord - 1) * stepX);
+      drawStar(recX, by + 5, 7.5, 3.4, '#ffd43b', '#c97a00');
+    }
+
+    // Draw each safely dropped marble 1-by-1 from left to right in its actual color & relative size!
+    for (let i = 0; i < count; i++) {
+      const sm = safeMarblesCurrent[i];
+      const mx = startX + i * stepX;
+      if (mx > trackX + trackW - 12) break;
+      const baseR = sm.tierIndex === 0 ? 10.5 : (sm.tierIndex === 1 ? 13.0 : 15.5);
+      const r = Math.min(baseR, stepX * 0.47) * sm.popScale;
+      drawMarble(mx, cy, Math.max(2, r), sm.colorIndex, i * 0.7, false);
+    }
+
+    // Compact Right Segment: Best Record Golden Stars
+    const divX = trackX + trackW + 14;
+    ctx.strokeStyle = 'rgba(155, 105, 55, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(divX, by + 10);
+    ctx.lineTo(divX, by + bh - 10);
+    ctx.stroke();
+
+    // Crown star emblem + earned record stars
+    const starStartX = divX + 24;
+    drawStar(starStartX, cy, 13.5, 6.2, '#ffd43b', '#cc7a00');
+
+    const starAreaW = (bx + bw - 18) - (starStartX + 24);
+    const totalStarsToShow = Math.min(16, Math.max(bestMarbleRecord, 5));
+    const starStep = Math.min(20, starAreaW / totalStarsToShow);
+
+    for (let i = 0; i < totalStarsToShow; i++) {
+      const sx = starStartX + 26 + i * starStep;
+      const lit = i < bestMarbleRecord;
+      const activeHit = i < count;
+      if (lit) {
+        const pulse = activeHit ? (1 + Math.sin(globalTime * 5 + i) * 0.09) : 1;
+        drawStar(sx, cy, 8.8 * pulse, 4.0 * pulse, activeHit ? '#ffe34d' : '#ffc226', '#c97800');
+      } else {
+        drawStar(sx, cy, 7.5, 3.4, 'rgba(120, 78, 35, 0.18)', null);
+      }
+    }
+
+    for (const s of recordSparkles) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, s.life);
+      drawStar(s.x, s.y, s.r * 1.3, s.r * 0.55, '#fff380', null);
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // FIX #2: Compact Small Wooden Tray Holding 9 Marbles (8+ Colors & Mixed S/M/L Sizes)
+  // =========================================================================
+  function drawCompactMarbleTray() {
+    const { x: rx, y: ry, w: rw, h: rh } = TRAY;
+
+    // Gentle shadow
+    ctx.fillStyle = 'rgba(110, 68, 28, 0.14)';
+    drawRoundedRect(rx + 5, ry + 8, rw, rh, 28);
+    ctx.fill();
+
+    // Compact wooden tray body
+    const woodGrad = ctx.createLinearGradient(rx, ry, rx + rw, ry + rh);
+    woodGrad.addColorStop(0, '#f1cfa2');
+    woodGrad.addColorStop(1, '#d3a16a');
+    ctx.fillStyle = woodGrad;
+    drawRoundedRect(rx, ry, rw, rh, 28);
+    ctx.fill();
+    ctx.strokeStyle = '#b8834c';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // Inner recessed tray rim
+    ctx.fillStyle = 'rgba(155, 100, 48, 0.16)';
+    drawRoundedRect(rx + 12, ry + 12, rw - 24, rh - 24, 20);
+    ctx.fill();
+
+    // 9 soft dimples sized to each marble's current S/M/L tier
+    for (const slot of rackSlots) {
+      const curTierIdx = slot.marble ? slot.marble.tierIndex : slot.tierIndex;
+      const dimpleR = SIZE_TIERS[curTierIdx].radius + 6;
+
+      const pGrad = ctx.createRadialGradient(slot.x - 2, slot.y - 2, 2, slot.x, slot.y, dimpleR);
+      pGrad.addColorStop(0, '#966236');
+      pGrad.addColorStop(0.85, '#784b25');
+      pGrad.addColorStop(1, '#b37d4b');
+      ctx.fillStyle = pGrad;
+      ctx.beginPath();
+      ctx.arc(slot.x, slot.y, dimpleR, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (slot.marble) {
+        ctx.save();
+        ctx.translate(slot.x, slot.y);
+        ctx.scale(slot.popScale, slot.popScale);
+        drawMarble(0, 0, slot.marble.r, slot.marble.colorIndex, slot.marble.swirlAngle, false);
+        ctx.restore();
+      }
+    }
+  }
+
+  // =========================================================================
+  // FIX #4: Table Surface, Persistent Damp Stain & Expanding Multi-Layer Water Puddles
+  // =========================================================================
+  function traceOrganicEllipse(cx, cy, rx, ry, seed, timeWave = 0) {
+    ctx.beginPath();
+    const steps = 36;
+    for (let i = 0; i <= steps; i++) {
+      const ang = (i / steps) * Math.PI * 2;
+      const wob = 1
+        + 0.065 * Math.sin(ang * 3 + seed)
+        + 0.045 * Math.cos(ang * 5 - seed * 1.7 + timeWave);
+      const px = cx + Math.cos(ang) * rx * wob;
+      const py = cy + Math.sin(ang) * ry * wob;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
+
+  function drawTableSurfaceAndPuddles() {
+    const tableTopY = 702;
+    const tGrad = ctx.createLinearGradient(0, tableTopY, 0, LH + 250);
+    tGrad.addColorStop(0, '#e5b57d');
+    tGrad.addColorStop(0.18, '#d8a368');
+    tGrad.addColorStop(1, '#bf864b');
+    ctx.fillStyle = tGrad;
+    ctx.fillRect(-500, tableTopY, LW + 1000, LH - tableTopY + 500);
+
+    ctx.fillStyle = '#f2cca0';
+    ctx.fillRect(-500, tableTopY, LW + 1000, 10);
+
+    ctx.strokeStyle = 'rgba(138, 86, 38, 0.16)';
+    ctx.lineWidth = 3;
+    for (let y = tableTopY + 46; y < LH + 120; y += 58) {
+      ctx.beginPath();
+      ctx.moveTo(-400, y);
+      ctx.bezierCurveTo(300, y - 8, 950, y + 10, LW + 400, y - 4);
+      ctx.stroke();
+    }
+
+    // Layer 1: Persistent darkened wet wood stain under & around puddles (remains across all glasses!)
+    if (mainPuddle.rx > 4) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(115, 66, 24, 0.24)';
+      traceOrganicEllipse(mainPuddle.x, mainPuddle.y + 2, mainPuddle.rx + 22, mainPuddle.ry + 11, 1.3, 0);
+      ctx.fill();
+
+      for (const lb of puddleLobes) {
+        if (lb.rx < 4) continue;
+        traceOrganicEllipse(lb.x, lb.y + 2, lb.rx + 14, lb.ry + 7, lb.seed, 0);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Layer 2: Luminous Reflective Water Puddle Body (Main Pool + Connected Satellite Pools)
+    if (mainPuddle.rx > 4) {
+      // Satellite lobes first so they merge seamlessly with main puddle
+      for (const lb of puddleLobes) {
+        if (lb.rx < 4) continue;
+        ctx.save();
+        traceOrganicEllipse(lb.x, lb.y, lb.rx, lb.ry, lb.seed, globalTime * 1.5);
+        const lGrad = ctx.createRadialGradient(lb.x, lb.y - lb.ry * 0.2, 4, lb.x, lb.y, lb.rx);
+        lGrad.addColorStop(0, 'rgba(85, 198, 255, 0.66)');
+        lGrad.addColorStop(0.75, 'rgba(48, 172, 242, 0.58)');
+        lGrad.addColorStop(1, 'rgba(175, 236, 255, 0.78)');
+        ctx.fillStyle = lGrad;
+        ctx.fill();
+
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+        ctx.beginPath();
+        ctx.ellipse(lb.x - lb.rx * 0.24, lb.y - lb.ry * 0.28, lb.rx * 0.3, lb.ry * 0.16, -0.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Main central expanding puddle
+      ctx.save();
+      traceOrganicEllipse(mainPuddle.x, mainPuddle.y, mainPuddle.rx, mainPuddle.ry, 1.3, globalTime * 1.4);
+      const pGrad = ctx.createRadialGradient(
+        mainPuddle.x - mainPuddle.rx * 0.15,
+        mainPuddle.y - mainPuddle.ry * 0.25,
+        12,
+        mainPuddle.x,
+        mainPuddle.y,
+        mainPuddle.rx
+      );
+      pGrad.addColorStop(0, 'rgba(105, 212, 255, 0.72)');
+      pGrad.addColorStop(0.68, 'rgba(45, 172, 244, 0.64)');
+      pGrad.addColorStop(1, 'rgba(190, 242, 255, 0.84)');
+      ctx.fillStyle = pGrad;
+      ctx.fill();
+
+      // Crisp bright surface-tension meniscus rim on the puddle on the table!
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.86)';
+      ctx.lineWidth = 3.2;
+      ctx.stroke();
+
+      // Sky-blue & white window reflection glints shimmering across the table puddle
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.46)';
+      ctx.beginPath();
+      ctx.ellipse(
+        mainPuddle.x - mainPuddle.rx * 0.28,
+        mainPuddle.y - mainPuddle.ry * 0.30,
+        mainPuddle.rx * 0.28,
+        mainPuddle.ry * 0.15,
+        -0.08,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+      ctx.beginPath();
+      ctx.ellipse(
+        mainPuddle.x + mainPuddle.rx * 0.32,
+        mainPuddle.y + mainPuddle.ry * 0.22,
+        mainPuddle.rx * 0.20,
+        mainPuddle.ry * 0.11,
+        0.1,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Active expanding flood wave rings across the table during overflow
+    if (floodActive && floodWaveProgress < 1.3) {
+      for (let w = 0; w < 2; w++) {
+        const prog = Math.max(0, floodWaveProgress - w * 0.18);
+        if (prog <= 0) continue;
+        const ringRx = prog * 680;
+        const ringRy = prog * 162;
+        ctx.save();
+        ctx.strokeStyle = `rgba(255, 255, 255, ${Math.max(0, 0.85 - prog * 0.65)})`;
+        ctx.lineWidth = 7 - w * 2.5;
+        ctx.beginPath();
+        ctx.ellipse(GLASS.baseCx, GLASS.bottomY + 10, ringRx, ringRy, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Persistent 40..125 glistening water beads accumulated on the table
+    for (const pd of persistentDroplets) {
+      const r = pd.r * pd.scale;
+      if (r < 0.5) continue;
+      ctx.save();
+      ctx.translate(pd.x, pd.y);
+
+      ctx.fillStyle = 'rgba(45, 95, 130, 0.24)';
+      ctx.beginPath();
+      ctx.ellipse(1.5, r * 0.38, r * 1.05, r * 0.58, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(105, 208, 255, 0.78)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r, r * 0.68, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.beginPath();
+      ctx.arc(-r * 0.32, -r * 0.22, r * 0.28, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 12 Table Items with Clear Buoyant Floating Shadows & Concentric Water Ripples
+  // =========================================================================
+  function drawTableItem(item) {
+    const baseX = item.x + item.restOffsetX + item.dx;
+    const baseY = item.y;
+    const drawY = item.y + item.dy;
+    const liftAmount = Math.max(0, -item.dy);
+    const activeFloat = Math.max(item.submerged, item.wetness * 0.65);
+
+    // Draw water-surface shadow & bobbing concentric buoyancy ripples ON the puddle surface (at baseY)
+    // Separated vertically from the lifted item (at drawY) so floating is unmistakably clear!
+    if (activeFloat > 0.1) {
+      ctx.save();
+      ctx.translate(baseX, baseY + 14);
+
+      // Soft underwater shadow displaced below the floating object
+      ctx.fillStyle = 'rgba(20, 85, 135, 0.24)';
+      ctx.beginPath();
+      ctx.ellipse(0, 2, item.hitR * 0.78, item.hitR * 0.26, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Two animated concentric floating ripples around the bobbing item
+      for (let rIdx = 0; rIdx < 2; rIdx++) {
+        const phase = ((globalTime * 0.85 + item.hopPhase * 0.3 + rIdx * 0.5) % 1);
+        const ripScale = 0.78 + phase * 0.55;
+        const alpha = (1 - phase) * 0.72 * Math.min(1, activeFloat * 1.3);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${alpha.toFixed(3)})`;
+        ctx.lineWidth = 2.4 - phase * 1.2;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, item.hitR * ripScale, item.hitR * 0.33 * ripScale, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else {
+      ctx.save();
+      ctx.fillStyle = 'rgba(75, 42, 14, 0.18)';
+      ctx.beginPath();
+      ctx.ellipse(baseX, baseY + 14, item.hitR * 0.85, item.hitR * 0.3, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.translate(baseX, drawY);
+    ctx.rotate(item.rot);
+
+    switch (item.id) {
+      case 'vase': {
+        const swayBase = Math.sin(globalTime * 1.9) * 0.09 + Math.sin(globalTime * 11) * flowerShakeImpulse * 0.12;
+        const flowers = [
+          { ang: -0.26 + swayBase, len: 108, col: '#ff6b9d' },
+          { ang: 0.02 - swayBase * 0.8, len: 126, col: '#ffb82e' },
+          { ang: 0.28 + swayBase * 1.1, len: 102, col: '#a066ff' }
+        ];
+        for (const fl of flowers) {
+          ctx.save();
+          ctx.translate(0, -34);
+          ctx.rotate(fl.ang);
+          ctx.strokeStyle = '#3da34d';
+          ctx.lineWidth = 5;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.quadraticCurveTo(8, -fl.len * 0.5, 0, -fl.len);
+          ctx.stroke();
+          ctx.translate(0, -fl.len);
+          ctx.fillStyle = fl.col;
+          for (let p = 0; p < 5; p++) {
+            const pa = (p / 5) * Math.PI * 2;
+            ctx.beginPath();
+            ctx.arc(Math.cos(pa) * 11, Math.sin(pa) * 11, 9.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.fillStyle = '#fff275';
+          ctx.beginPath();
+          ctx.arc(0, 0, 7, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+        const vGrad = ctx.createLinearGradient(-34, 0, 34, 0);
+        vGrad.addColorStop(0, '#6dc7e8');
+        vGrad.addColorStop(0.4, '#b8ecff');
+        vGrad.addColorStop(1, '#4ba5c9');
+        ctx.fillStyle = vGrad;
+        ctx.beginPath();
+        ctx.moveTo(-18, -42);
+        ctx.bezierCurveTo(-14, -18, -38, -5, -34, 24);
+        ctx.bezierCurveTo(-30, 40, 30, 40, 34, 24);
+        ctx.bezierCurveTo(38, -5, 14, -18, 18, -42);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.6)';
+        ctx.beginPath();
+        ctx.ellipse(-13, 10, 5, 16, 0.15, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case 'plate': {
+        ctx.fillStyle = '#fcfaf5';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 72, 34, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#5b9bd5';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 62, 28, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#efeae0';
+        ctx.beginPath();
+        ctx.ellipse(0, 2, 46, 20, 0, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case 'biscuit': {
+        ctx.fillStyle = '#df9a4f';
+        ctx.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const a = (i / 10) * Math.PI * 2;
+          ctx.arc(Math.cos(a) * 18, Math.sin(a) * 11, 9, 0, Math.PI * 2);
+        }
+        ctx.fill();
+        ctx.fillStyle = '#eab16d';
+        ctx.beginPath();
+        ctx.ellipse(0, -1, 21, 14, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#9e5e1e';
+        const dots = [[-8, -3], [0, -5], [8, -2], [-5, 4], [5, 4]];
+        for (const [dx, dy] of dots) {
+          ctx.beginPath();
+          ctx.arc(dx, dy, 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+
+      case 'apple': {
+        const aGrad = ctx.createRadialGradient(-10, -12, 4, 0, 0, 34);
+        aGrad.addColorStop(0, '#ff8585');
+        aGrad.addColorStop(0.55, '#e82c38');
+        aGrad.addColorStop(1, '#9e111b');
+        ctx.fillStyle = aGrad;
+        ctx.beginPath();
+        ctx.arc(-9, 2, 24, 0, Math.PI * 2);
+        ctx.arc(9, 2, 24, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#6e4219';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(0, -16);
+        ctx.quadraticCurveTo(3, -28, 7, -31);
+        ctx.stroke();
+        ctx.fillStyle = '#47b849';
+        ctx.beginPath();
+        ctx.ellipse(13, -24, 11, 5.5, -0.35, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.65)';
+        ctx.beginPath();
+        ctx.ellipse(-14, -8, 6, 3.5, -0.6, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case 'napkin': {
+        ctx.fillStyle = item.wetness > 0.2 ? '#72add6' : '#ffd1dc';
+        drawRoundedRect(-48, -24, 96, 48, 8);
+        ctx.fill();
+        ctx.strokeStyle = item.wetness > 0.2 ? '#4580ab' : '#ff8da6';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-36, -24); ctx.lineTo(-36, 24);
+        ctx.moveTo(36, -24); ctx.lineTo(36, 24);
+        ctx.moveTo(-48, -12); ctx.lineTo(48, -12);
+        ctx.moveTo(-48, 12); ctx.lineTo(48, 12);
+        ctx.stroke();
+        break;
+      }
+
+      case 'strawberry': {
+        ctx.fillStyle = '#f2294e';
+        ctx.beginPath();
+        ctx.moveTo(0, 22);
+        ctx.bezierCurveTo(-24, 8, -22, -16, 0, -16);
+        ctx.bezierCurveTo(22, -16, 24, 8, 0, 22);
+        ctx.fill();
+        ctx.fillStyle = '#ffe580';
+        const seeds = [[-7, -5], [0, -6], [7, -5], [-9, 3], [0, 3], [9, 3], [-4, 11], [4, 11]];
+        for (const [sx, sy] of seeds) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, 1.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#38b043';
+        ctx.beginPath();
+        ctx.ellipse(-8, -16, 9, 4, -0.3, 0, Math.PI * 2);
+        ctx.ellipse(8, -16, 9, 4, 0.3, 0, Math.PI * 2);
+        ctx.ellipse(0, -18, 6, 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case 'teacup': {
+        ctx.fillStyle = '#f5f2eb';
+        ctx.beginPath();
+        ctx.ellipse(0, 18, 46, 16, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#fffdf9';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.arc(28, -2, 12, -Math.PI * 0.5, Math.PI * 0.5);
+        ctx.stroke();
+        ctx.fillStyle = '#fffdf9';
+        ctx.beginPath();
+        ctx.moveTo(-28, -20);
+        ctx.bezierCurveTo(-26, 18, 26, 18, 28, -20);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#ff94b2';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(-26, -10);
+        ctx.quadraticCurveTo(0, -4, 26, -10);
+        ctx.stroke();
+        break;
+      }
+
+      case 'spoon': {
+        const sGrad = ctx.createLinearGradient(-40, -10, 40, 10);
+        sGrad.addColorStop(0, '#d7e0e8');
+        sGrad.addColorStop(0.5, '#ffffff');
+        sGrad.addColorStop(1, '#9aa8b5');
+        ctx.fillStyle = sGrad;
+        drawRoundedRect(-46, -4, 62, 8, 4);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(26, 0, 20, 12, 0, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case 'fork': {
+        const fGrad = ctx.createLinearGradient(-40, -10, 40, 10);
+        fGrad.addColorStop(0, '#cfd9e3');
+        fGrad.addColorStop(0.5, '#ffffff');
+        fGrad.addColorStop(1, '#95a3b0');
+        ctx.fillStyle = fGrad;
+        drawRoundedRect(-44, -4, 54, 8, 4);
+        ctx.fill();
+        drawRoundedRect(6, -11, 14, 22, 4);
+        ctx.fill();
+        for (let ty = -9; ty <= 9; ty += 6) {
+          drawRoundedRect(16, ty - 1.8, 24, 3.6, 1.5);
+          ctx.fill();
+        }
+        break;
+      }
+
+      case 'banana': {
+        ctx.strokeStyle = '#ffd426';
+        ctx.lineWidth = 22;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(0, -34, 52, 0.35, Math.PI - 0.35);
+        ctx.stroke();
+        ctx.strokeStyle = '#fff08a';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.arc(0, -37, 50, 0.5, Math.PI - 0.5);
+        ctx.stroke();
+        ctx.fillStyle = '#7a521d';
+        ctx.beginPath();
+        ctx.arc(-47, -14, 5, 0, Math.PI * 2);
+        ctx.arc(47, -14, 4, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case 'orange': {
+        const oGrad = ctx.createRadialGradient(-10, -10, 4, 0, 0, 32);
+        oGrad.addColorStop(0, '#ffc759');
+        oGrad.addColorStop(0.6, '#ff8811');
+        oGrad.addColorStop(1, '#cc5800');
+        ctx.fillStyle = oGrad;
+        ctx.beginPath();
+        ctx.arc(0, 0, 29, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#3da343';
+        ctx.beginPath();
+        ctx.arc(0, -25, 4.5, 0, Math.PI * 2);
+        ctx.ellipse(9, -27, 9, 4.5, -0.3, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case 'duck': {
+        ctx.fillStyle = '#ffd524';
+        ctx.beginPath();
+        ctx.ellipse(2, 8, 26, 17, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(20, 2);
+        ctx.lineTo(32, -8);
+        ctx.lineTo(25, 12);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(-13, -11, 15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f2b807';
+        ctx.beginPath();
+        ctx.ellipse(5, 8, 13, 8, -0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ff7b1c';
+        ctx.beginPath();
+        ctx.ellipse(-27, -9, 8, 4.5, 0.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#2b2118';
+        ctx.beginPath();
+        ctx.arc(-16, -14, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+    }
+
+    // Waterline wet sheen & clinging water droplets on items that got splashed
+    if (item.wetness > 0.15 || liftAmount > 4) {
+      ctx.fillStyle = 'rgba(150, 228, 255, 0.88)';
+      ctx.beginPath();
+      ctx.arc(-8, -4, 3.8, 0, Math.PI * 2);
+      ctx.arc(10, 5, 3.0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(-9, -5, 1.4, 0, Math.PI * 2);
+      ctx.arc(9, 4, 1.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // FIX #3 & #4: Central Glass, Plump Smooth Round Dome + Fine Concentric Ripples + Pouring Waterfalls
+  // =========================================================================
+  function computeSmoothDomePoint(cx, rimY, innerTopR, domeH, overhang, swayX, breatheH, u) {
+    // u in [0, 1], theta in [0, PI] from right (+1) to left (-1) or left to right
+    // Use smooth rounded super-ellipse / cosine cap: ZERO high-frequency jagged sine waves!
+    const s = u * 2 - 1; // -1 (left rim) -> +1 (right rim)
+    const clampedS = Math.max(-1, Math.min(1, s));
+    // Plump rounded dome profile: (1 - s^2)^0.48 creates a full, round, pillowy meniscus curve!
+    const domeProfile = Math.pow(Math.max(0, 1 - clampedS * clampedS), 0.48);
+    // Smooth rounded mushroom lip bulge over the rim edge as surface tension grows
+    const mushroomBulge = Math.sin(clampedS * Math.PI) * overhang;
+    const px = cx + clampedS * (innerTopR + 3) + mushroomBulge + swayX * domeProfile;
+    const py = rimY - (domeH + breatheH) * domeProfile;
+    return { x: px, y: py, profile: domeProfile };
+  }
+
+  function drawCentralGlassAndWater() {
+    const cx = GLASS.baseCx + GLASS.slideOffsetX;
+    const rimY = GLASS.rimY;
+    const botY = GLASS.bottomY;
+    const topR = GLASS.topR;
+    const botR = GLASS.bottomR;
+
+    const rawRatio = currentVolume / limitVolume;
+    const ratio = Math.max(0, Math.min(1.10, rawRatio));
+
+    const isOverflowed = (gameState === 'OVERFLOWING' || gameState === 'TRANSITION_OUT');
+    const isTrembling = !isOverflowed && (ratio >= 0.55 || gameState === 'CRITICAL');
+
+    // Stage-based plump dome height:
+    // Even at 0 marbles, the glass is brim-full with a soft initial plump curve (11px),
+    // and swells noticeably in rounded stages with every marble up to a tall 84px round dome!
+    const basePlump = 11;
+    const stageSwell = Math.pow(Math.min(1.06, ratio), 0.82) * 73;
+    const elasticAdd = Math.max(-6, Math.min(10, domeBounce * 0.08));
+    const domeH = isOverflowed ? 0 : (basePlump + stageSwell + elasticAdd);
+
+    // Smooth rounded overhang swelling slightly past the inner rim at high surface tension
+    const overhang = (!isOverflowed && ratio > 0.35)
+      ? Math.pow((ratio - 0.35) / 0.65, 1.15) * 15
+      : 0;
+
+    // Gentle whole-dome jelly wobble (smooth low-order motion, NO spiky vertices!)
+    let swayX = Math.sin(globalTime * 2.2) * 0.9;
+    let breatheH = Math.cos(globalTime * 2.6) * 0.8;
+    if (isTrembling) {
+      const tNorm = Math.min(1.2, (ratio - 0.55) / 0.45);
+      swayX += Math.sin(globalTime * 34) * (1.2 + tNorm * 2.4);
+      breatheH += Math.cos(globalTime * 39) * (0.9 + tNorm * 1.8);
+    }
+
+    ctx.save();
+    ctx.translate(cx, (rimY + botY) * 0.5);
+    ctx.rotate(GLASS.tiltAngle);
+    ctx.translate(-cx, -(rimY + botY) * 0.5);
+
+    // 1. Coaster shadow under glass
+    ctx.fillStyle = 'rgba(35, 85, 120, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(cx, botY + 8, botR + 18, 26, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Back glass wall & back lip
+    ctx.fillStyle = 'rgba(225, 246, 255, 0.28)';
+    ctx.beginPath();
+    ctx.moveTo(cx - topR, rimY);
+    ctx.lineTo(cx - botR, botY);
+    ctx.ellipse(cx, botY, botR, 20, 0, Math.PI, 0, true);
+    ctx.lineTo(cx + topR, rimY);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(185, 228, 248, 0.72)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(cx, rimY, topR, 21, 0, Math.PI, Math.PI * 2);
+    ctx.stroke();
+
+    // 3. Water Body + Smooth Plump Round Dome
+    const innerTopR = topR - GLASS.wallThick;
+    const innerBotR = botR - GLASS.wallThick;
+    const waterLineY = rimY + overflowDrainLevel;
+    const waterTopR = glassRadiusAtY(waterLineY) - GLASS.wallThick;
+
+    let waterTopCol = 'rgba(120, 218, 255, 0.54)';
+    let waterBotCol = 'rgba(48, 168, 238, 0.66)';
+    if (isTrembling) {
+      const p = Math.min(1, (ratio - 0.55) / 0.45);
+      const rCol = Math.round(45 + p * 75);
+      const gCol = Math.round(208 - p * 18);
+      waterTopCol = `rgba(${rCol}, ${gCol}, 255, 0.68)`;
+      waterBotCol = 'rgba(18, 146, 232, 0.76)';
+    } else if (ratio >= 0.12 && !isOverflowed) {
+      waterTopCol = 'rgba(86, 206, 255, 0.60)';
+      waterBotCol = 'rgba(35, 160, 236, 0.70)';
+    }
+
+    const DOME_STEPS = 64;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(cx - waterTopR, waterLineY);
+    ctx.lineTo(cx - innerBotR, botY - 14);
+    ctx.quadraticCurveTo(cx, botY + 8, cx + innerBotR, botY - 14);
+    ctx.lineTo(cx + waterTopR, waterLineY);
+
+    if (!isOverflowed) {
+      for (let i = DOME_STEPS; i >= 0; i--) {
+        const u = i / DOME_STEPS;
+        const pt = computeSmoothDomePoint(cx, rimY, innerTopR, domeH, overhang, swayX, breatheH, u);
+        ctx.lineTo(pt.x, pt.y);
+      }
+    } else {
+      for (let i = DOME_STEPS; i >= 0; i--) {
+        const u = i / DOME_STEPS;
+        const s = u * 2 - 1;
+        const slosh = Math.sin(s * 3.2 + globalTime * 8) * Math.max(2, 14 - stateTimer * 4.5);
+        ctx.lineTo(cx + s * waterTopR, waterLineY + slosh);
+      }
+    }
+    ctx.closePath();
+
+    const wGrad = ctx.createLinearGradient(cx, rimY - domeH, cx, botY);
+    wGrad.addColorStop(0, waterTopCol);
+    wGrad.addColorStop(1, waterBotCol);
+    ctx.fillStyle = wGrad;
+    ctx.fill();
+
+    // 4. Settled Marbles & Rising Bubbles inside Water
+    ctx.clip();
+    for (const m of settledMarbles) {
+      drawMarble(m.x + GLASS.slideOffsetX, m.y, m.r, m.colorIndex, m.swirlAngle, true);
+    }
+    for (const b of underwaterBubbles) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(b.x + GLASS.slideOffsetX, b.y, b.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 5. Smooth 3D Plump Dome Shading & Fine Concentric Surface Ripples (NO spiky white triangles!)
+    if (!isOverflowed) {
+      ctx.save();
+      ctx.beginPath();
+      for (let i = 0; i <= DOME_STEPS; i++) {
+        const u = i / DOME_STEPS;
+        const pt = computeSmoothDomePoint(cx, rimY, innerTopR, domeH, overhang, swayX, breatheH, u);
+        if (i === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      }
+      // Close smoothly along the front elliptical rim contour
+      ctx.ellipse(cx, rimY, innerTopR + 3, 20, 0, 0, Math.PI, false);
+      ctx.closePath();
+
+      // 3D translucent spherical water lens gradient
+      const domeGrad = ctx.createRadialGradient(
+        cx - innerTopR * 0.28 + swayX,
+        rimY - domeH * 0.72,
+        10,
+        cx,
+        rimY + 10,
+        innerTopR * 1.18
+      );
+      if (isTrembling) {
+        const pulse = 0.5 + 0.5 * Math.sin(globalTime * 16);
+        domeGrad.addColorStop(0, 'rgba(242, 254, 255, 0.90)');
+        domeGrad.addColorStop(0.48, `rgba(70, 218, 255, ${0.55 + pulse * 0.12})`);
+        domeGrad.addColorStop(0.86, `rgba(15, 165, 245, ${0.64 + pulse * 0.12})`);
+        domeGrad.addColorStop(1, 'rgba(180, 240, 255, 0.78)');
+      } else {
+        domeGrad.addColorStop(0, 'rgba(238, 253, 255, 0.84)');
+        domeGrad.addColorStop(0.55, 'rgba(85, 212, 255, 0.48)');
+        domeGrad.addColorStop(0.90, 'rgba(28, 168, 240, 0.60)');
+        domeGrad.addColorStop(1, 'rgba(175, 238, 255, 0.72)');
+      }
+      ctx.fillStyle = domeGrad;
+      ctx.fill();
+
+      // Clip concentric ripples strictly inside the smooth rounded dome surface!
+      ctx.clip();
+
+      // Draw fine concentric elliptical ripples across the plump dome surface!
+      // When near limit (`isTrembling`), draw multiple tightly spaced shimmering concentric rings
+      const domeCenterY = rimY - domeH * 0.44;
+      const maxRingRx = innerTopR * 0.94 + overhang;
+      const maxRingRy = Math.max(18, domeH * 0.48 + 14);
+
+      if (isTrembling) {
+        const closeness = Math.min(1, (ratio - 0.55) / 0.45);
+        const ringCount = 5 + Math.floor(closeness * 4); // 5..9 fine concentric rings
+        const phaseShift = (globalTime * (2.4 + closeness * 3.8)) % 1;
+
+        for (let k = 0; k < ringCount; k++) {
+          const normR = (k + phaseShift) / ringCount;
+          // Subtle smooth radial micro-vibration on concentric rings (never sharp spikes)
+          const fineShimmer = 1 + Math.sin(globalTime * 42 + k * 1.9) * (0.012 + closeness * 0.018);
+          const rx = Math.max(4, maxRingRx * normR * fineShimmer);
+          const ry = Math.max(2, maxRingRy * normR * fineShimmer);
+          const ringCenterY = (rimY - domeH * 0.62) + normR * (domeH * 0.48);
+          const alpha = Math.sin(normR * Math.PI) * (0.30 + closeness * 0.34);
+
+          ctx.strokeStyle = `rgba(235, 252, 255, ${alpha.toFixed(3)})`;
+          ctx.lineWidth = 1.4 + (1 - normR) * 0.9;
+          ctx.beginPath();
+          ctx.ellipse(cx + swayX * (1 - normR * 0.5), ringCenterY, rx, ry, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+
+      // Dynamic expanding concentric drop/idle ripples (`domeRipples`)
+      for (const rp of domeRipples) {
+        const p = rp.progress;
+        const rx = Math.max(3, maxRingRx * p);
+        const ry = Math.max(2, maxRingRy * p);
+        const rCx = cx + rp.ox * innerTopR + swayX * 0.5;
+        const rCy = domeCenterY + rp.oy * 14 + p * (domeH * 0.16);
+        const fade = (1 - p) * rp.alpha;
+
+        ctx.strokeStyle = `rgba(240, 253, 255, ${fade.toFixed(3)})`;
+        ctx.lineWidth = Math.max(1.0, rp.lineW * (1 - p * 0.55));
+        ctx.beginPath();
+        ctx.ellipse(rCx, rCy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Secondary fine inner echo ring
+        if (p > 0.16) {
+          const p2 = p - 0.14;
+          ctx.strokeStyle = `rgba(210, 246, 255, ${(fade * 0.55).toFixed(3)})`;
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.ellipse(rCx, rCy, maxRingRx * p2, maxRingRy * p2, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+
+      // Soft curved window specular highlight near top-left of the round water dome
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.58)';
+      ctx.beginPath();
+      ctx.ellipse(
+        cx - innerTopR * 0.32 + swayX,
+        rimY - domeH * 0.64,
+        innerTopR * 0.24,
+        Math.max(5, domeH * 0.17),
+        -0.22,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+
+      ctx.restore();
+
+      // Smooth outer silhouette contour of the rounded dome (clean anti-aliased curve)
+      ctx.save();
+      ctx.strokeStyle = 'rgba(235, 252, 255, 0.88)';
+      ctx.lineWidth = 2.8;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (let i = 1; i < DOME_STEPS; i++) {
+        const u = i / DOME_STEPS;
+        const pt = computeSmoothDomePoint(cx, rimY, innerTopR, domeH, overhang, swayX, breatheH, u);
+        if (i === 1) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 6. Glass Base, Glossy Walls & Front Rim Lip
+    const baseGrad = ctx.createLinearGradient(cx - botR, botY - 18, cx + botR, botY + 16);
+    baseGrad.addColorStop(0, 'rgba(215, 242, 255, 0.65)');
+    baseGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.82)');
+    baseGrad.addColorStop(1, 'rgba(175, 220, 242, 0.68)');
+    ctx.fillStyle = baseGrad;
+    ctx.beginPath();
+    ctx.moveTo(cx - botR, botY - 14);
+    ctx.lineTo(cx - botR, botY);
+    ctx.ellipse(cx, botY, botR, 20, 0, Math.PI, 0, true);
+    ctx.lineTo(cx + botR, botY - 14);
+    ctx.ellipse(cx, botY - 14, botR - 2, 16, 0, 0, Math.PI, false);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+    ctx.beginPath();
+    ctx.moveTo(cx - topR + 18, rimY + 26);
+    ctx.lineTo(cx - topR + 36, rimY + 28);
+    ctx.lineTo(cx - botR + 32, botY - 28);
+    ctx.lineTo(cx - botR + 16, botY - 30);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.beginPath();
+    ctx.moveTo(cx + topR - 28, rimY + 28);
+    ctx.lineTo(cx + topR - 16, rimY + 26);
+    ctx.lineTo(cx + botR - 15, botY - 30);
+    ctx.lineTo(cx + botR - 25, botY - 28);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.moveTo(cx - topR, rimY);
+    ctx.lineTo(cx - botR, botY);
+    ctx.ellipse(cx, botY, botR, 20, 0, Math.PI, 0, true);
+    ctx.lineTo(cx + topR, rimY);
+    ctx.stroke();
+
+    // Front rim lip drawn over the lower dome seam so the plump dome clearly swells ABOVE the rim!
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.ellipse(cx, rimY, topR, 21, 0, 0, Math.PI);
+    ctx.stroke();
+
+    // 7. FIX #4: Clear Cascading Waterfalls Flowing from Glass Rim down into Table Puddle!
+    if (gameState === 'OVERFLOWING' && stateTimer < 1.85) {
+      const fade = Math.max(0, 1 - Math.max(0, stateTimer - 1.1) / 0.75);
+      ctx.save();
+      ctx.globalAlpha = fade;
+
+      for (const st of waterfallStreams) {
+        const rimAngle = Math.acos(Math.max(-1, Math.min(1, st.rimNormX)));
+        const startX = cx + st.rimNormX * topR;
+        const startY = rimY + Math.sin(rimAngle) * 19;
+        const endSpreadX = cx + st.rimNormX * (botR + 82 + stateTimer * 48);
+        const fullEndY = botY + 14 + Math.sin(rimAngle) * 18;
+        const curEndY = startY + (fullEndY - startY) * st.reachProgress;
+        const curEndX = startX + (endSpreadX - startX) * st.reachProgress;
+
+        const wfGrad = ctx.createLinearGradient(startX, startY, curEndX, curEndY);
+        wfGrad.addColorStop(0, 'rgba(215, 248, 255, 0.92)');
+        wfGrad.addColorStop(0.45, 'rgba(85, 205, 255, 0.80)');
+        wfGrad.addColorStop(1, 'rgba(200, 244, 255, 0.88)');
+
+        const w0 = st.widthTop * 0.5;
+        const w1 = st.widthBot * 0.5 * (0.4 + 0.6 * st.reachProgress);
+        const bowOut = st.rimNormX * 36 * st.reachProgress;
+
+        ctx.fillStyle = wfGrad;
+        ctx.beginPath();
+        ctx.moveTo(startX - w0, startY);
+        ctx.quadraticCurveTo(
+          (startX + curEndX) * 0.5 + bowOut - w1 * 0.6,
+          (startY + curEndY) * 0.45,
+          curEndX - w1,
+          curEndY
+        );
+        ctx.lineTo(curEndX + w1, curEndY);
+        ctx.quadraticCurveTo(
+          (startX + curEndX) * 0.5 + bowOut + w1 * 0.6,
+          (startY + curEndY) * 0.45,
+          startX + w0,
+          startY
+        );
+        ctx.closePath();
+        ctx.fill();
+
+        // Flowing white water streaks & foamy splash crown where waterfall hits the table puddle!
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(startX, startY + 6);
+        ctx.quadraticCurveTo(
+          (startX + curEndX) * 0.5 + bowOut,
+          (startY + curEndY) * 0.45,
+          curEndX,
+          curEndY - 4
+        );
+        ctx.stroke();
+
+        if (st.reachProgress >= 0.95) {
+          const foamR = 14 + Math.sin(globalTime * 18 + st.foamPhase) * 4;
+          ctx.fillStyle = 'rgba(240, 253, 255, 0.85)';
+          ctx.beginPath();
+          ctx.ellipse(curEndX, curEndY, foamR * 1.6, foamR * 0.55, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    // 8. Rim Sweat Droplets sliding down glass exterior
+    for (const d of rimSweatDrops) {
+      const yPos = rimY + 8 + d.progress * (GLASS.height - 16);
+      const wallR = glassRadiusAtY(yPos);
+      const xPos = cx + d.side * (wallR - 3);
+      const rad = d.r * (0.45 + 0.55 * d.swell);
+
+      ctx.save();
+      ctx.translate(xPos, yPos);
+      if (d.progress > 0.03) {
+        ctx.strokeStyle = 'rgba(205, 242, 255, 0.45)';
+        ctx.lineWidth = rad * 0.75;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-d.side * d.progress * 8, -Math.min(45, d.progress * 180));
+        ctx.lineTo(0, 0);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(135, 220, 255, 0.86)';
+      ctx.beginPath();
+      ctx.moveTo(0, -rad * 1.45);
+      ctx.bezierCurveTo(rad * 1.1, -rad * 0.2, rad * 1.1, rad, 0, rad);
+      ctx.bezierCurveTo(-rad * 1.1, rad, -rad * 1.1, -rad * 0.2, 0, -rad * 1.45);
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(-rad * 0.25, rad * 0.15, rad * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 9. Soft hover landing ring on dome when dragging a marble above glass
+    if (activeDrag && canDropNow()) {
+      const nearX = Math.abs(activeDrag.x - GLASS.baseCx) < GLASS.topR + 165;
+      const nearY = activeDrag.y < GLASS.bottomY - 25;
+      if (nearX && nearY) {
+        const guideX = Math.max(
+          cx - innerTopR + activeDrag.marble.r + 8,
+          Math.min(cx + innerTopR - activeDrag.marble.r - 8, activeDrag.x)
+        );
+        const pulse = 1 + Math.sin(globalTime * 8) * 0.1;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.setLineDash([7, 6]);
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(
+          guideX,
+          rimY - domeH * 0.55,
+          activeDrag.marble.r * pulse,
+          activeDrag.marble.r * 0.42 * pulse,
+          0,
+          0,
+          Math.PI * 2
+        );
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function drawForegroundMarblesAndSplash() {
+    for (const m of fallingMarbles) {
+      drawMarble(m.x, m.y, m.r, m.colorIndex, m.swirlAngle, false);
+    }
+
+    if (activeDrag) {
+      ctx.save();
+      ctx.translate(activeDrag.x, activeDrag.y);
+      ctx.scale(1.08, 1.08);
+      drawMarble(0, 0, activeDrag.marble.r, activeDrag.marble.colorIndex, activeDrag.marble.swirlAngle, false);
+      ctx.restore();
+    }
+
+    for (const d of splashDroplets) {
+      ctx.save();
+      ctx.translate(d.x, d.y);
+      const ang = Math.atan2(d.vy, d.vx) - Math.PI * 0.5;
+      ctx.rotate(ang);
+
+      ctx.fillStyle = 'rgba(110, 212, 255, 0.86)';
+      ctx.beginPath();
+      ctx.moveTo(0, -d.r * 1.4);
+      ctx.bezierCurveTo(d.r, -d.r * 0.2, d.r, d.r, 0, d.r);
+      ctx.bezierCurveTo(-d.r, d.r, -d.r, -d.r * 0.2, 0, -d.r * 1.4);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.beginPath();
+      ctx.arc(-d.r * 0.25, d.r * 0.2, d.r * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // Master Render & Frame Loop
+  // =========================================================================
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.translate(offsetX, offsetY);
+    ctx.scale(viewScale, viewScale);
+
+    drawBackgroundAndWindow();
+    drawThinCollectionBand();
+    drawCompactMarbleTray();
+    drawTableSurfaceAndPuddles();
+
+    for (const item of tableItems) {
+      if (item.y < 835) drawTableItem(item);
+    }
+
+    drawCentralGlassAndWater();
+
+    for (const item of tableItems) {
+      if (item.y >= 835) drawTableItem(item);
+    }
+
+    drawForegroundMarblesAndSplash();
+
+    ctx.restore();
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
