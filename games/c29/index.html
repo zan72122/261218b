@@ -1,0 +1,2525 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>🚑</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #141b2d;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  // Logical coordinate system optimized for iPad landscape
+  const W = 1280;
+  const H = 800;
+  let scale = 1;
+  let offsetX = 0;
+  let offsetY = 0;
+  let dpr = 1;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const ww = window.innerWidth;
+    const wh = window.innerHeight;
+    canvas.width = ww * dpr;
+    canvas.height = wh * dpr;
+    scale = Math.min(ww / W, wh / H);
+    offsetX = (ww - W * scale) * 0.5;
+    offsetY = (wh - H * scale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // =========================================================
+  // Procedural WebAudio Engine (No external assets)
+  // =========================================================
+  let audioCtx = null;
+  let soundEnabled = true;
+  let lastSirenTime = 0;
+
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+  }
+
+  function playTone(freq, type, dur, vol = 0.15, slideTo = null, delay = 0) {
+    if (!soundEnabled || !audioCtx) return;
+    const t0 = audioCtx.currentTime + delay;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t0);
+    if (slideTo) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
+    }
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(vol, t0 + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.02);
+  }
+
+  function playNoise(dur, vol = 0.08, filterFreq = 900, delay = 0) {
+    if (!soundEnabled || !audioCtx) return;
+    const t0 = audioCtx.currentTime + delay;
+    const bufferSize = Math.floor(audioCtx.sampleRate * dur);
+    const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+    const src = audioCtx.createBufferSource();
+    src.buffer = buffer;
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(filterFreq, t0);
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(vol, t0);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(audioCtx.destination);
+    src.start(t0);
+  }
+
+  function sfxLocked() {
+    playTone(210, 'triangle', 0.07, 0.14, 150, 0);
+    playTone(190, 'triangle', 0.07, 0.14, 140, 0.09);
+  }
+
+  function sfxDragTick(p) {
+    playTone(260 + p * 260, 'sine', 0.035, 0.05);
+  }
+
+  function sfxDoorOpen() {
+    playNoise(0.14, 0.09, 1100);
+    playTone(330, 'triangle', 0.14, 0.15, 520, 0);
+    playTone(523.25, 'sine', 0.22, 0.16, null, 0.08);
+    playTone(659.25, 'sine', 0.28, 0.16, null, 0.16);
+  }
+
+  function sfxUnlockChain() {
+    playTone(587.33, 'sine', 0.12, 0.13, 880, 0.12);
+    playTone(880, 'sine', 0.18, 0.14, 1174.66, 0.22);
+  }
+
+  function sfxItemCollect(idx) {
+    const scaleNotes = [523.25, 587.33, 659.25, 783.99, 880, 1046.5];
+    const f = scaleNotes[idx % scaleNotes.length];
+    playTone(f, 'sine', 0.16, 0.16, f * 1.03, 0);
+    playTone(f * 1.5, 'triangle', 0.18, 0.09, null, 0.06);
+  }
+
+  function sfxStageChange() {
+    const notes = [440, 554.37, 659.25, 880];
+    notes.forEach((n, i) => playTone(n, 'sine', 0.35, 0.11, null, i * 0.09));
+  }
+
+  function sfxHappySirenAndJump() {
+    if (!soundEnabled || !audioCtx) return;
+    const now = audioCtx.currentTime;
+    if (now - lastSirenTime < 1.3) return;
+    lastSirenTime = now;
+    // Cheerful gentle Pi-Po-Pi-Po + bounce
+    playTone(960, 'sine', 0.32, 0.14, null, 0.0);
+    playTone(770, 'sine', 0.32, 0.14, null, 0.34);
+    playTone(960, 'sine', 0.32, 0.14, null, 0.68);
+    playTone(770, 'sine', 0.36, 0.14, null, 1.02);
+    // Boing jump
+    playTone(220, 'triangle', 0.26, 0.16, 540, 0.05);
+    playTone(240, 'triangle', 0.26, 0.16, 580, 0.70);
+  }
+
+  function sfxPropBounce() {
+    playTone(340, 'sine', 0.12, 0.11, 520, 0);
+  }
+
+  // =========================================================
+  // Game Data: 14 Doors & 70 Detailed Parts (5 per door)
+  // =========================================================
+  const DOORS = [
+    {
+      id: 'd1',
+      x: 782, y: 202, w: 156, h: 210,
+      dirX: 1, dirY: 0.4,
+      openStyle: 'swingRight',
+      initialUnlocked: true,
+      unlocks: ['d2', 'd5'],
+      color: '#f5f7fa',
+      stripeY: 332,
+      items: [
+        { id: 'd1_1', rx: 0.74, ry: 0.46, kind: 'wheel' },
+        { id: 'd1_2', rx: 0.78, ry: 0.24, kind: 'dashMeters' },
+        { id: 'd1_3', rx: 0.50, ry: 0.30, kind: 'radioMic' },
+        { id: 'd1_4', rx: 0.54, ry: 0.62, kind: 'sirenBox' },
+        { id: 'd1_5', rx: 0.25, ry: 0.58, kind: 'driverSeat' }
+      ]
+    },
+    {
+      id: 'd2',
+      x: 948, y: 278, w: 134, h: 134,
+      dirX: 0, dirY: -1,
+      openStyle: 'liftUp',
+      initialUnlocked: false,
+      unlocks: ['d4'],
+      color: '#f5f7fa',
+      stripeY: 332,
+      items: [
+        { id: 'd2_1', rx: 0.48, ry: 0.54, kind: 'vEngine' },
+        { id: 'd2_2', rx: 0.24, ry: 0.30, kind: 'redPipe' },
+        { id: 'd2_3', rx: 0.76, ry: 0.30, kind: 'blueHose' },
+        { id: 'd2_4', rx: 0.24, ry: 0.76, kind: 'battery' },
+        { id: 'd2_5', rx: 0.78, ry: 0.74, kind: 'fanBelt' }
+      ]
+    },
+    {
+      id: 'd3',
+      x: 1088, y: 348, w: 72, h: 146,
+      dirX: 1, dirY: 0.5,
+      openStyle: 'dropRight',
+      initialUnlocked: true,
+      unlocks: ['d4', 'd2'],
+      color: '#dfe6ee',
+      stripeY: -1,
+      items: [
+        { id: 'd3_1', rx: 0.50, ry: 0.52, kind: 'radiator' },
+        { id: 'd3_2', rx: 0.46, ry: 0.22, kind: 'twinHorn' },
+        { id: 'd3_3', rx: 0.32, ry: 0.80, kind: 'coolantTank' },
+        { id: 'd3_4', rx: 0.72, ry: 0.34, kind: 'frontFlasher' },
+        { id: 'd3_5', rx: 0.70, ry: 0.80, kind: 'sensorBox' }
+      ]
+    },
+    {
+      id: 'd4',
+      x: 950, y: 468, w: 135, h: 108,
+      dirX: 0, dirY: 1,
+      openStyle: 'wheelCover',
+      initialUnlocked: false,
+      unlocks: [],
+      color: '#2e3748',
+      stripeY: -1,
+      items: [
+        { id: 'd4_1', rx: 0.50, ry: 0.56, kind: 'brakeDisc' },
+        { id: 'd4_2', rx: 0.28, ry: 0.50, kind: 'redCaliper' },
+        { id: 'd4_3', rx: 0.50, ry: 0.22, kind: 'yellowSpring' },
+        { id: 'd4_4', rx: 0.76, ry: 0.36, kind: 'brakeLine' },
+        { id: 'd4_5', rx: 0.68, ry: 0.72, kind: 'hubGear' }
+      ]
+    },
+    {
+      id: 'd5',
+      x: 584, y: 202, w: 186, h: 296,
+      dirX: -1, dirY: 0,
+      openStyle: 'foldSlide',
+      initialUnlocked: false,
+      unlocks: ['d6', 'd7', 'd11'],
+      color: '#f5f7fa',
+      stripeY: 332,
+      items: [
+        { id: 'd5_1', rx: 0.52, ry: 0.76, kind: 'stretcher' },
+        { id: 'd5_2', rx: 0.48, ry: 0.56, kind: 'blanketPillow' },
+        { id: 'd5_3', rx: 0.28, ry: 0.30, kind: 'ecgMonitor' },
+        { id: 'd5_4', rx: 0.56, ry: 0.14, kind: 'handRings' },
+        { id: 'd5_5', rx: 0.80, ry: 0.36, kind: 'ivDrip' }
+      ]
+    },
+    {
+      id: 'd6',
+      x: 372, y: 202, w: 198, h: 136,
+      dirX: 0, dirY: -1,
+      openStyle: 'liftUp',
+      initialUnlocked: false,
+      unlocks: ['d12', 'd14'],
+      color: '#e8f1f8',
+      stripeY: -1,
+      items: [
+        { id: 'd6_1', rx: 0.26, ry: 0.38, kind: 'colorVials' },
+        { id: 'd6_2', rx: 0.68, ry: 0.36, kind: 'bandageRolls' },
+        { id: 'd6_3', rx: 0.25, ry: 0.76, kind: 'safeScissors' },
+        { id: 'd6_4', rx: 0.52, ry: 0.74, kind: 'thermometer' },
+        { id: 'd6_5', rx: 0.80, ry: 0.74, kind: 'firstAidBox' }
+      ]
+    },
+    {
+      id: 'd7',
+      x: 458, y: 348, w: 114, h: 112,
+      dirX: 0, dirY: 1,
+      openStyle: 'dropDown',
+      initialUnlocked: false,
+      unlocks: ['d13'],
+      color: '#eef2f7',
+      stripeY: -1,
+      items: [
+        { id: 'd7_1', rx: 0.26, ry: 0.56, kind: 'greenCylinder' },
+        { id: 'd7_2', rx: 0.50, ry: 0.62, kind: 'silverCylinder' },
+        { id: 'd7_3', rx: 0.36, ry: 0.22, kind: 'pressureGauge' },
+        { id: 'd7_4', rx: 0.76, ry: 0.30, kind: 'tubeCoil' },
+        { id: 'd7_5', rx: 0.76, ry: 0.74, kind: 'airPumpBag' }
+      ]
+    },
+    {
+      id: 'd8',
+      x: 782, y: 420, w: 156, h: 82,
+      dirX: 0, dirY: 1,
+      openStyle: 'dropDown',
+      initialUnlocked: true,
+      unlocks: ['d10'],
+      color: '#e9eef5',
+      stripeY: -1,
+      items: [
+        { id: 'd8_1', rx: 0.18, ry: 0.52, kind: 'flashlight' },
+        { id: 'd8_2', rx: 0.40, ry: 0.48, kind: 'helmet' },
+        { id: 'd8_3', rx: 0.60, ry: 0.48, kind: 'wrenches' },
+        { id: 'd8_4', rx: 0.78, ry: 0.36, kind: 'ropeCoil' },
+        { id: 'd8_5', rx: 0.84, ry: 0.74, kind: 'redJack' }
+      ]
+    },
+    {
+      id: 'd9',
+      x: 372, y: 348, w: 76, h: 74,
+      dirX: -1, dirY: 0,
+      openStyle: 'swingLeftSmall',
+      initialUnlocked: true,
+      unlocks: ['d7', 'd10'],
+      color: '#f0f4f8',
+      stripeY: -1,
+      items: [
+        { id: 'd9_1', rx: 0.52, ry: 0.48, kind: 'fuelCap' },
+        { id: 'd9_2', rx: 0.74, ry: 0.50, kind: 'fuelPipe' },
+        { id: 'd9_3', rx: 0.30, ry: 0.74, kind: 'ballChain' },
+        { id: 'd9_4', rx: 0.28, ry: 0.26, kind: 'fuelFilter' },
+        { id: 'd9_5', rx: 0.74, ry: 0.24, kind: 'groundClip' }
+      ]
+    },
+    {
+      id: 'd10',
+      x: 385, y: 468, w: 135, h: 108,
+      dirX: 0, dirY: 1,
+      openStyle: 'wheelCover',
+      initialUnlocked: false,
+      unlocks: ['d13'],
+      color: '#2e3748',
+      stripeY: -1,
+      items: [
+        { id: 'd10_1', rx: 0.50, ry: 0.56, kind: 'rearRotor' },
+        { id: 'd10_2', rx: 0.30, ry: 0.32, kind: 'airSusBlue' },
+        { id: 'd10_3', rx: 0.52, ry: 0.22, kind: 'leafSpring' },
+        { id: 'd10_4', rx: 0.74, ry: 0.54, kind: 'axleShaft' },
+        { id: 'd10_5', rx: 0.26, ry: 0.74, kind: 'levelSensor' }
+      ]
+    },
+    {
+      id: 'd11',
+      x: 710, y: 106, w: 196, h: 72,
+      dirX: 0, dirY: -1,
+      openStyle: 'domeLift',
+      initialUnlocked: false,
+      unlocks: [],
+      color: '#ff3b4e',
+      stripeY: -1,
+      items: [
+        { id: 'd11_1', rx: 0.20, ry: 0.54, kind: 'rotMirrorL' },
+        { id: 'd11_2', rx: 0.80, ry: 0.54, kind: 'rotMirrorR' },
+        { id: 'd11_3', rx: 0.50, ry: 0.42, kind: 'ledCrystal' },
+        { id: 'd11_4', rx: 0.35, ry: 0.74, kind: 'goldGear' },
+        { id: 'd11_5', rx: 0.65, ry: 0.72, kind: 'sirenHornUnit' }
+      ]
+    },
+    {
+      id: 'd12',
+      x: 425, y: 124, w: 196, h: 54,
+      dirX: 0, dirY: -1,
+      openStyle: 'liftUp',
+      initialUnlocked: false,
+      unlocks: ['d14'],
+      color: '#dfe7f0',
+      stripeY: -1,
+      items: [
+        { id: 'd12_1', rx: 0.50, ry: 0.54, kind: 'ventFan' },
+        { id: 'd12_2', rx: 0.20, ry: 0.56, kind: 'aluDuct' },
+        { id: 'd12_3', rx: 0.80, ry: 0.58, kind: 'solarCell' },
+        { id: 'd12_4', rx: 0.35, ry: 0.36, kind: 'gpsDome' },
+        { id: 'd12_5', rx: 0.66, ry: 0.38, kind: 'ledDriver' }
+      ]
+    },
+    {
+      id: 'd13',
+      x: 132, y: 195, w: 104, h: 300,
+      dirX: -1, dirY: 0,
+      openStyle: 'rearLeftSwing',
+      initialUnlocked: false,
+      unlocks: [],
+      color: '#eef2f6',
+      stripeY: 332,
+      items: [
+        { id: 'd13_1', rx: 0.34, ry: 0.62, kind: 'subStretcher' },
+        { id: 'd13_2', rx: 0.72, ry: 0.60, kind: 'orangeBoard' },
+        { id: 'd13_3', rx: 0.52, ry: 0.32, kind: 'foldedBlankets' },
+        { id: 'd13_4', rx: 0.52, ry: 0.13, kind: 'spotLight' },
+        { id: 'd13_5', rx: 0.50, ry: 0.88, kind: 'beltBuckle' }
+      ]
+    },
+    {
+      id: 'd14',
+      x: 240, y: 195, w: 108, h: 300,
+      dirX: 1, dirY: 0.3,
+      openStyle: 'rearRightSwing',
+      initialUnlocked: false,
+      unlocks: [],
+      color: '#eef2f6',
+      stripeY: 332,
+      items: [
+        { id: 'd14_1', rx: 0.50, ry: 0.30, kind: 'multiMonitor' },
+        { id: 'd14_2', rx: 0.34, ry: 0.56, kind: 'aedCase' },
+        { id: 'd14_3', rx: 0.74, ry: 0.56, kind: 'suctionBottle' },
+        { id: 'd14_4', rx: 0.52, ry: 0.80, kind: 'colorDrawers' },
+        { id: 'd14_5', rx: 0.50, ry: 0.12, kind: 'domeLightBar' }
+      ]
+    }
+  ];
+
+  // State Management
+  let doorStates = {};
+  let collectedDoors = [];
+  let collectedItems = [];
+  let collectedItemSet = new Set();
+  let flyingParticles = [];
+  let unlockBeams = [];
+  let confetti = [];
+  let propAnimations = {};
+  let itemScrollX = 0;
+  let targetItemScrollX = 0;
+  let isScrollingItems = false;
+  let scrollStartX = 0;
+  let scrollOriginX = 0;
+
+  let activeDrag = null;
+  let globalTime = 0;
+  let currentStage = 0; // 0:Day, 1:Sunset, 2:Night, 3:AllOpen Finale
+  let stageBlend = [1, 0, 0]; // Day, Sunset, Night weights
+  let jumpPhase = 0;
+  let jumpTimer = 0;
+  let finaleTriggered = false;
+
+  // 12 Parking Lot Background Objects (Interactive too!)
+  const PARKING_PROPS = [
+    { id: 'station', x: 70, y: 80, w: 300, h: 380 },
+    { id: 'roofBeacon', x: 195, y: 45, w: 50, h: 40 },
+    { id: 'vending', x: 375, y: 310, w: 68, h: 145 },
+    { id: 'treeL', x: 22, y: 205, w: 105, h: 255 },
+    { id: 'treeR', x: 1150, y: 185, w: 115, h: 275 },
+    { id: 'bush', x: 1080, y: 390, w: 85, h: 70 },
+    { id: 'lampL', x: 465, y: 105, w: 46, h: 355 },
+    { id: 'lampR', x: 1055, y: 105, w: 46, h: 355 },
+    { id: 'hydrant', x: 58, y: 432, w: 48, h: 78 },
+    { id: 'coneL', x: 175, y: 525, w: 52, h: 72 },
+    { id: 'coneR', x: 1165, y: 520, w: 52, h: 72 },
+    { id: 'coneBar', x: 1110, y: 468, w: 120, h: 42 },
+    { id: 'wheelStop', x: 330, y: 568, w: 760, h: 24 }
+  ];
+
+  function initGame() {
+    doorStates = {};
+    DOORS.forEach(d => {
+      doorStates[d.id] = {
+        unlocked: d.initialUnlocked,
+        progress: 0,
+        opened: false,
+        lockShake: 0,
+        highlight: 0,
+        itemPop: [0, 0, 0, 0, 0]
+      };
+    });
+    collectedDoors = [];
+    collectedItems = [];
+    collectedItemSet = new Set();
+    flyingParticles = [];
+    unlockBeams = [];
+    confetti = [];
+    propAnimations = {};
+    PARKING_PROPS.forEach(p => { propAnimations[p.id] = 0; });
+    itemScrollX = 0;
+    targetItemScrollX = 0;
+    currentStage = 0;
+    finaleTriggered = false;
+    jumpPhase = 0;
+    jumpTimer = 0;
+  }
+  initGame();
+
+  // =========================================================
+  // Drawing Helpers
+  // =========================================================
+  function roundRect(c, x, y, w, h, r) {
+    const rr = Math.min(r, Math.abs(w) * 0.5, Math.abs(h) * 0.5);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.arcTo(x + w, y, x + w, y + h, rr);
+    c.arcTo(x + w, y + h, x, y + h, rr);
+    c.arcTo(x, y + h, x, y, rr);
+    c.arcTo(x, y, x + w, y, rr);
+    c.closePath();
+  }
+
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function lerpColor(c1, c2, t) {
+    const r = Math.round(lerp(c1[0], c2[0], t));
+    const g = Math.round(lerp(c1[1], c2[1], t));
+    const b = Math.round(lerp(c1[2], c2[2], t));
+    return `rgb(${r},${g},${b})`;
+  }
+
+  function drawCrossMark(c, cx, cy, size, color = '#e63946') {
+    const arm = size * 0.34;
+    c.fillStyle = color;
+    roundRect(c, cx - size, cy - arm, size * 2, arm * 2, arm * 0.35);
+    c.fill();
+    roundRect(c, cx - arm, cy - size, arm * 2, size * 2, arm * 0.35);
+    c.fill();
+  }
+
+  function drawStarOfLife(c, cx, cy, r, color = '#2b7de9') {
+    c.save();
+    c.translate(cx, cy);
+    c.fillStyle = color;
+    for (let i = 0; i < 3; i++) {
+      roundRect(c, -r * 0.24, -r, r * 0.48, r * 2, r * 0.15);
+      c.fill();
+      c.rotate(Math.PI / 3);
+    }
+    c.restore();
+  }
+
+  // =========================================================
+  // 70 Unique Detailed Part Illustrations (Zero Text!)
+  // =========================================================
+  function drawPartGraphic(c, kind, cx, cy, sz, t, activeAnim) {
+    c.save();
+    c.translate(cx, cy);
+    const s = sz / 40;
+    c.scale(s, s);
+
+    switch (kind) {
+      // --- Door 1: Driver Cabin ---
+      case 'wheel': {
+        c.strokeStyle = '#2b303a';
+        c.lineWidth = 5;
+        c.beginPath(); c.arc(0, 0, 15, 0, Math.PI * 2); c.stroke();
+        c.lineWidth = 3.5;
+        c.beginPath();
+        c.moveTo(-14, 0); c.lineTo(14, 0);
+        c.moveTo(0, 0); c.lineTo(0, 14);
+        c.stroke();
+        c.fillStyle = '#e63946';
+        c.beginPath(); c.arc(0, 0, 5, 0, Math.PI * 2); c.fill();
+        break;
+      }
+      case 'dashMeters': {
+        c.fillStyle = '#1e2736';
+        roundRect(c, -18, -11, 36, 22, 6); c.fill();
+        [-8, 8].forEach((mx, idx) => {
+          c.fillStyle = '#0d1826';
+          c.beginPath(); c.arc(mx, 0, 7.5, 0, Math.PI * 2); c.fill();
+          c.strokeStyle = '#4cc9f0'; c.lineWidth = 1.8;
+          c.beginPath(); c.arc(mx, 0, 6.5, Math.PI * 0.8, Math.PI * 2.2); c.stroke();
+          const ang = activeAnim ? Math.sin(t * 3 + idx) * 1.1 - 1.5 : -2.1 + idx * 0.7;
+          c.strokeStyle = '#ff4d6d'; c.lineWidth = 2;
+          c.beginPath(); c.moveTo(mx, 0); c.lineTo(mx + Math.cos(ang) * 6, Math.sin(ang) * 6); c.stroke();
+        });
+        break;
+      }
+      case 'radioMic': {
+        c.strokeStyle = '#333b4d'; c.lineWidth = 2.5;
+        c.beginPath();
+        for (let i = 0; i < 5; i++) c.arc(-8 + i * 3.5, 10, 3, 0, Math.PI * 1.5);
+        c.stroke();
+        c.fillStyle = '#3d4758';
+        roundRect(c, -7, -14, 16, 20, 5); c.fill();
+        c.fillStyle = '#ff595e';
+        roundRect(c, -10, -8, 3.5, 9, 1.5); c.fill();
+        c.fillStyle = '#90a4ae';
+        for (let y = -9; y <= 1; y += 3.5) {
+          roundRect(c, -3, y, 8, 1.8, 1); c.fill();
+        }
+        break;
+      }
+      case 'sirenBox': {
+        c.fillStyle = '#2d3646';
+        roundRect(c, -17, -12, 34, 24, 4); c.fill();
+        const cols = ['#ff3b4e', '#3a86ff', '#ffbe0b', '#06d6a0'];
+        cols.forEach((col, i) => {
+          c.fillStyle = (activeAnim && Math.floor(t * 5) % 4 === i) ? '#ffffff' : col;
+          roundRect(c, -13 + i * 7, -7, 5.5, 7, 1.5); c.fill();
+        });
+        c.fillStyle = '#adb5bd';
+        c.beginPath(); c.arc(-7, 5, 3.5, 0, Math.PI * 2); c.arc(7, 5, 3.5, 0, Math.PI * 2); c.fill();
+        break;
+      }
+      case 'driverSeat': {
+        c.fillStyle = '#3a6ea5';
+        roundRect(c, -9, -16, 11, 7, 3); c.fill();
+        roundRect(c, -10, -8, 13, 18, 4); c.fill();
+        roundRect(c, -11, 7, 23, 8, 4); c.fill();
+        c.fillStyle = '#264653';
+        roundRect(c, -8, 15, 17, 3, 1); c.fill();
+        break;
+      }
+
+      // --- Door 2: Bonnet / Engine ---
+      case 'vEngine': {
+        c.fillStyle = '#7f8c9a';
+        c.beginPath(); c.moveTo(-16, -6); c.lineTo(-5, 12); c.lineTo(5, 12); c.lineTo(16, -6); c.lineTo(8, -12); c.lineTo(0, 0); c.lineTo(-8, -12); c.closePath(); c.fill();
+        c.fillStyle = '#e63946';
+        roundRect(c, -17, -14, 12, 6, 2); c.fill();
+        roundRect(c, 5, -14, 12, 6, 2); c.fill();
+        c.fillStyle = '#2b2d42';
+        c.beginPath(); c.arc(0, 7, 5.5, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#ffd166';
+        c.beginPath(); c.arc(0, 7, 2.5, 0, Math.PI * 2); c.fill();
+        break;
+      }
+      case 'redPipe': {
+        c.strokeStyle = '#d90429'; c.lineWidth = 6; c.lineCap = 'round';
+        c.beginPath(); c.moveTo(-14, 10); c.bezierCurveTo(-14, -10, 14, 10, 14, -10); c.stroke();
+        c.strokeStyle = '#ff758f'; c.lineWidth = 2;
+        c.beginPath(); c.moveTo(-14, 10); c.bezierCurveTo(-14, -10, 14, 10, 14, -10); c.stroke();
+        c.fillStyle = '#adb5bd';
+        roundRect(c, -17, 7, 6, 6, 1); c.fill();
+        roundRect(c, 11, -13, 6, 6, 1); c.fill();
+        break;
+      }
+      case 'blueHose': {
+        c.strokeStyle = '#0077b6'; c.lineWidth = 6.5; c.lineCap = 'round';
+        c.beginPath(); c.moveTo(-13, -10); c.quadraticCurveTo(0, 14, 13, -6); c.stroke();
+        c.strokeStyle = '#90e0ef'; c.lineWidth = 2;
+        c.beginPath(); c.moveTo(-13, -10); c.quadraticCurveTo(0, 14, 13, -6); c.stroke();
+        c.fillStyle = '#ffb703';
+        roundRect(c, -16, -13, 6, 5, 1); c.fill();
+        roundRect(c, 10, -9, 6, 5, 1); c.fill();
+        break;
+      }
+      case 'battery': {
+        c.fillStyle = '#ffd166';
+        roundRect(c, -15, -9, 30, 22, 3); c.fill();
+        c.fillStyle = '#2b2d42';
+        roundRect(c, -16, -12, 32, 6, 2); c.fill();
+        c.fillStyle = '#ef233c'; roundRect(c, -11, -16, 5, 4, 1); c.fill();
+        c.fillStyle = '#3a86ff'; roundRect(c, 6, -16, 5, 4, 1); c.fill();
+        // Lightning icon
+        c.fillStyle = '#ef233c';
+        c.beginPath(); c.moveTo(2, -5); c.lineTo(-5, 3); c.lineTo(0, 3); c.lineTo(-2, 10); c.lineTo(5, 1); c.lineTo(0, 1); c.closePath(); c.fill();
+        break;
+      }
+      case 'fanBelt': {
+        c.save();
+        if (activeAnim) c.rotate(t * 7);
+        c.fillStyle = '#3d405b';
+        c.beginPath(); c.arc(0, 0, 15, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#edf2f4';
+        for (let i = 0; i < 6; i++) {
+          c.rotate(Math.PI / 3);
+          roundRect(c, -2.5, -13, 5, 10, 2); c.fill();
+        }
+        c.fillStyle = '#ef233c';
+        c.beginPath(); c.arc(0, 0, 4.5, 0, Math.PI * 2); c.fill();
+        c.restore();
+        break;
+      }
+
+      // --- Door 3: Front Grille ---
+      case 'radiator': {
+        c.fillStyle = '#5c677d';
+        roundRect(c, -16, -14, 32, 28, 3); c.fill();
+        c.fillStyle = '#979dac';
+        for (let y = -10; y <= 10; y += 3.5) {
+          roundRect(c, -13, y, 26, 2, 0.5); c.fill();
+        }
+        c.fillStyle = '#d8e2dc';
+        roundRect(c, -4, -17, 8, 3, 1); c.fill();
+        break;
+      }
+      case 'twinHorn': {
+        [-7, 7].forEach(hy => {
+          c.fillStyle = '#ffb703';
+          c.beginPath(); c.arc(-6, hy, 5.5, 0, Math.PI * 2); c.fill();
+          c.beginPath(); c.moveTo(-4, hy - 3); c.lineTo(13, hy - 6.5); c.lineTo(13, hy + 6.5); c.lineTo(-4, hy + 3); c.closePath(); c.fill();
+          c.fillStyle = '#fb8500';
+          c.beginPath(); c.ellipse(13, hy, 2.5, 6.5, 0, 0, Math.PI * 2); c.fill();
+        });
+        break;
+      }
+      case 'coolantTank': {
+        c.fillStyle = 'rgba(220,240,255,0.9)';
+        roundRect(c, -11, -11, 22, 24, 4); c.fill();
+        c.fillStyle = '#00b4d8';
+        roundRect(c, -9, 0, 18, 11, 3); c.fill();
+        c.fillStyle = '#03045e';
+        roundRect(c, -5, -15, 10, 4, 1.5); c.fill();
+        break;
+      }
+      case 'frontFlasher': {
+        const glow = activeAnim && Math.sin(t * 10) > 0;
+        c.fillStyle = '#2b2d42';
+        roundRect(c, -15, -10, 30, 20, 5); c.fill();
+        c.fillStyle = glow ? '#ffccd5' : '#ff2a54';
+        roundRect(c, -12, -7, 24, 14, 3); c.fill();
+        c.fillStyle = '#ffffff';
+        for (let x = -8; x <= 8; x += 5) {
+          c.beginPath(); c.arc(x, 0, 2, 0, Math.PI * 2); c.fill();
+        }
+        break;
+      }
+      case 'sensorBox': {
+        c.fillStyle = '#33415c';
+        roundRect(c, -12, -12, 24, 24, 4); c.fill();
+        c.fillStyle = '#06d6a0';
+        c.beginPath(); c.arc(0, 0, 6, 0, Math.PI * 2); c.fill();
+        const wCols = ['#ff006e', '#ffbe0b', '#3a86ff'];
+        wCols.forEach((wc, i) => {
+          c.strokeStyle = wc; c.lineWidth = 2.5;
+          c.beginPath(); c.moveTo(-6 + i * 6, 12); c.lineTo(-6 + i * 6, 17); c.stroke();
+        });
+        break;
+      }
+
+      // --- Door 4: Front Wheel Well ---
+      case 'brakeDisc': {
+        c.fillStyle = '#adb5bd';
+        c.beginPath(); c.arc(0, 0, 15, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#495057';
+        c.beginPath(); c.arc(0, 0, 6, 0, Math.PI * 2); c.fill();
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          c.beginPath(); c.arc(Math.cos(a) * 10.5, Math.sin(a) * 10.5, 1.5, 0, Math.PI * 2); c.fill();
+        }
+        break;
+      }
+      case 'redCaliper': {
+        c.fillStyle = '#e63946';
+        c.beginPath();
+        c.arc(4, 0, 15, Math.PI * 0.65, Math.PI * 1.35);
+        c.arc(4, 0, 7, Math.PI * 1.35, Math.PI * 0.65, true);
+        c.closePath(); c.fill();
+        c.fillStyle = '#edf2f4';
+        c.beginPath(); c.arc(-6, -5, 2, 0, Math.PI * 2); c.arc(-6, 5, 2, 0, Math.PI * 2); c.fill();
+        break;
+      }
+      case 'yellowSpring': {
+        c.fillStyle = '#6c757d';
+        roundRect(c, -4, -16, 8, 32, 2); c.fill();
+        c.strokeStyle = '#ffb703'; c.lineWidth = 4; c.lineCap = 'round';
+        for (let y = -11; y <= 9; y += 5) {
+          c.beginPath(); c.moveTo(-10, y); c.lineTo(10, y + 3); c.stroke();
+        }
+        break;
+      }
+      case 'brakeLine': {
+        c.strokeStyle = '#adb5bd'; c.lineWidth = 4;
+        c.beginPath(); c.moveTo(-12, -12); c.bezierCurveTo(10, -12, -10, 12, 12, 12); c.stroke();
+        c.fillStyle = '#d4a373';
+        roundRect(c, -15, -15, 6, 6, 1); c.fill();
+        roundRect(c, 9, 9, 6, 6, 1); c.fill();
+        break;
+      }
+      case 'hubGear': {
+        c.fillStyle = '#ffd166';
+        c.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const r = i % 2 === 0 ? 15 : 9;
+          const a = (i / 10) * Math.PI * 2;
+          if (i === 0) c.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else c.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        c.closePath(); c.fill();
+        c.fillStyle = '#495057';
+        c.beginPath(); c.arc(0, 0, 4.5, 0, Math.PI * 2); c.fill();
+        break;
+      }
+
+      // --- Door 5: Main Slide Door ---
+      case 'stretcher': {
+        c.strokeStyle = '#ffb703'; c.lineWidth = 3;
+        c.beginPath();
+        c.moveTo(-13, 2); c.lineTo(-6, 13); c.moveTo(-6, 2); c.lineTo(-13, 13);
+        c.moveTo(6, 2); c.lineTo(13, 13); c.moveTo(13, 2); c.lineTo(6, 13);
+        c.stroke();
+        c.fillStyle = '#ef476f';
+        roundRect(c, -18, -5, 36, 8, 3); c.fill();
+        c.fillStyle = '#2b2d42';
+        c.beginPath(); c.arc(-10, 14, 3, 0, Math.PI * 2); c.arc(10, 14, 3, 0, Math.PI * 2); c.fill();
+        break;
+      }
+      case 'blanketPillow': {
+        c.fillStyle = '#4cc9f0';
+        roundRect(c, -16, -6, 32, 16, 5); c.fill();
+        c.fillStyle = '#90e0ef';
+        roundRect(c, -14, -4, 20, 12, 4); c.fill();
+        c.fillStyle = '#ffffff';
+        roundRect(c, 5, -10, 12, 9, 4); c.fill();
+        break;
+      }
+      case 'ecgMonitor': {
+        c.fillStyle = '#2b3445';
+        roundRect(c, -17, -13, 34, 26, 4); c.fill();
+        c.fillStyle = '#071a12';
+        roundRect(c, -14, -10, 28, 19, 2); c.fill();
+        c.strokeStyle = '#06d6a0'; c.lineWidth = 2.2;
+        c.beginPath();
+        const shift = activeAnim ? (t * 28) % 28 : 0;
+        for (let x = -13; x <= 13; x++) {
+          const px = ((x + 14 + shift) % 28) - 14;
+          let py = 0;
+          if (px > -3 && px < -1) py = -7;
+          else if (px >= -1 && px < 1) py = 6;
+          else if (px >= 1 && px < 3) py = -4;
+          if (x === -13) c.moveTo(x, py);
+          else c.lineTo(x, py);
+        }
+        c.stroke();
+        break;
+      }
+      case 'handRings': {
+        c.fillStyle = '#adb5bd';
+        roundRect(c, -17, -13, 34, 4, 2); c.fill();
+        [-9, 9].forEach(rx => {
+          c.fillStyle = '#495057';
+          roundRect(c, rx - 1.5, -9, 3, 7, 1); c.fill();
+          c.strokeStyle = '#ffb703'; c.lineWidth = 3;
+          c.beginPath(); c.arc(rx, 4, 6, 0, Math.PI * 2); c.stroke();
+        });
+        break;
+      }
+      case 'ivDrip': {
+        c.strokeStyle = '#adb5bd'; c.lineWidth = 2.5;
+        c.beginPath(); c.moveTo(4, -15); c.lineTo(4, 15); c.moveTo(-4, 15); c.lineTo(12, 15); c.moveTo(4, -14); c.lineTo(-6, -14); c.stroke();
+        c.fillStyle = '#caf0f8';
+        roundRect(c, -12, -11, 11, 15, 4); c.fill();
+        c.fillStyle = '#48cae4';
+        roundRect(c, -11, -4, 9, 7, 3); c.fill();
+        break;
+      }
+
+      // --- Door 6: Medical Cabinet ---
+      case 'colorVials': {
+        const vCols = ['#ff595e', '#ffca3a', '#8ac926', '#1982c4', '#6a4c93'];
+        vCols.forEach((vc, i) => {
+          const vx = -14 + i * 7;
+          c.fillStyle = '#ffffff';
+          roundRect(c, vx - 2.5, -7, 5, 17, 2); c.fill();
+          c.fillStyle = vc;
+          roundRect(c, vx - 2, -1, 4, 10, 1.5); c.fill();
+          c.fillStyle = '#495057';
+          roundRect(c, vx - 2, -10, 4, 3, 1); c.fill();
+        });
+        break;
+      }
+      case 'bandageRolls': {
+        [-7, 7].forEach((bx, i) => {
+          c.fillStyle = '#f8f9fa';
+          roundRect(c, bx - 6, -8 + i * 2, 12, 16, 4); c.fill();
+          c.strokeStyle = '#ced4da'; c.lineWidth = 1.5;
+          c.beginPath(); c.ellipse(bx, -8 + i * 2 + 3, 4, 2, 0, 0, Math.PI * 2); c.stroke();
+        });
+        break;
+      }
+      case 'safeScissors': {
+        c.strokeStyle = '#adb5bd'; c.lineWidth = 3; c.lineCap = 'round';
+        c.beginPath(); c.moveTo(-6, 6); c.lineTo(8, -11); c.moveTo(6, 6); c.lineTo(-8, -11); c.stroke();
+        c.strokeStyle = '#3a86ff'; c.lineWidth = 3;
+        c.beginPath(); c.arc(-7, 9, 4.5, 0, Math.PI * 2); c.stroke();
+        c.beginPath(); c.arc(7, 9, 4.5, 0, Math.PI * 2); c.stroke();
+        break;
+      }
+      case 'thermometer': {
+        c.save(); c.rotate(-0.5);
+        c.fillStyle = '#ffffff';
+        roundRect(c, -4, -16, 8, 32, 4); c.fill();
+        c.fillStyle = '#38b000';
+        roundRect(c, -2.5, -5, 5, 10, 1.5); c.fill();
+        c.fillStyle = '#4cc9f0';
+        roundRect(c, -4, -16, 8, 7, 3); c.fill();
+        c.fillStyle = '#adb5bd';
+        roundRect(c, -2, 13, 4, 4, 2); c.fill();
+        c.restore();
+        break;
+      }
+      case 'firstAidBox': {
+        c.fillStyle = '#ffffff';
+        roundRect(c, -15, -11, 30, 22, 4); c.fill();
+        c.strokeStyle = '#38b000'; c.lineWidth = 2;
+        roundRect(c, -15, -11, 30, 22, 4); c.stroke();
+        drawCrossMark(c, 0, 0, 7, '#38b000');
+        break;
+      }
+
+      // --- Door 7: Oxygen Compartment ---
+      case 'greenCylinder': {
+        c.fillStyle = '#2a9d8f';
+        roundRect(c, -8, -11, 16, 26, 7); c.fill();
+        c.fillStyle = '#e9c46a';
+        roundRect(c, -3, -16, 6, 6, 1.5); c.fill();
+        c.fillStyle = '#ffffff';
+        roundRect(c, -8, -3, 16, 4, 0); c.fill();
+        break;
+      }
+      case 'silverCylinder': {
+        c.fillStyle = '#adb5bd';
+        roundRect(c, -6, -9, 12, 22, 5); c.fill();
+        c.fillStyle = '#2a9d8f';
+        roundRect(c, -6, -9, 12, 7, 5); c.fill();
+        c.fillStyle = '#495057';
+        roundRect(c, -2.5, -14, 5, 5, 1); c.fill();
+        break;
+      }
+      case 'pressureGauge': {
+        c.fillStyle = '#e9c46a';
+        c.beginPath(); c.arc(0, 0, 14, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#ffffff';
+        c.beginPath(); c.arc(0, 0, 11, 0, Math.PI * 2); c.fill();
+        c.strokeStyle = '#2a9d8f'; c.lineWidth = 2.5;
+        c.beginPath(); c.arc(0, 0, 8.5, Math.PI * 0.8, Math.PI * 1.9); c.stroke();
+        c.strokeStyle = '#e63946'; c.lineWidth = 2;
+        c.beginPath(); c.moveTo(0, 0); c.lineTo(5, -6); c.stroke();
+        break;
+      }
+      case 'tubeCoil': {
+        c.strokeStyle = '#90e0ef'; c.lineWidth = 3;
+        c.beginPath(); c.arc(0, 0, 12, 0, Math.PI * 2); c.stroke();
+        c.beginPath(); c.arc(0, 0, 8, 0, Math.PI * 2); c.stroke();
+        c.fillStyle = '#48cae4';
+        roundRect(c, 9, 6, 6, 8, 2); c.fill();
+        break;
+      }
+      case 'airPumpBag': {
+        c.fillStyle = '#48cae4';
+        c.beginPath(); c.ellipse(-2, 0, 12, 8.5, 0, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#caf0f8';
+        c.beginPath(); c.moveTo(10, -4); c.lineTo(16, -7); c.lineTo(16, 7); c.lineTo(10, 4); c.closePath(); c.fill();
+        break;
+      }
+
+      // --- Door 8: Tool Compartment ---
+      case 'flashlight': {
+        c.fillStyle = '#e63946';
+        roundRect(c, -15, -5, 20, 10, 3); c.fill();
+        c.fillStyle = '#ffb703';
+        c.beginPath(); c.moveTo(5, -5); c.lineTo(12, -9); c.lineTo(12, 9); c.lineTo(5, 5); c.closePath(); c.fill();
+        if (activeAnim || currentStage >= 1) {
+          c.fillStyle = 'rgba(255, 243, 160, 0.7)';
+          c.beginPath(); c.moveTo(12, -8); c.lineTo(20, -13); c.lineTo(20, 13); c.lineTo(12, 8); c.closePath(); c.fill();
+        }
+        break;
+      }
+      case 'helmet': {
+        c.fillStyle = '#ffd166';
+        c.beginPath(); c.arc(0, 4, 14, Math.PI, 0); c.closePath(); c.fill();
+        roundRect(c, -16, 3, 32, 4, 2); c.fill();
+        drawCrossMark(c, 0, -3, 4.5, '#ef476f');
+        break;
+      }
+      case 'wrenches': {
+        c.save(); c.rotate(0.6);
+        c.fillStyle = '#adb5bd';
+        roundRect(c, -3, -13, 6, 26, 2); c.fill();
+        c.beginPath(); c.arc(0, -13, 6, 0, Math.PI * 2); c.arc(0, 13, 6, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#2b3445';
+        c.beginPath(); c.arc(0, -15, 3, 0, Math.PI * 2); c.arc(0, 15, 3, 0, Math.PI * 2); c.fill();
+        c.restore();
+        break;
+      }
+      case 'ropeCoil': {
+        c.strokeStyle = '#fb8500'; c.lineWidth = 4;
+        c.beginPath(); c.ellipse(0, 0, 13, 8, 0, 0, Math.PI * 2); c.stroke();
+        c.beginPath(); c.ellipse(0, 0, 8, 4.5, 0, 0, Math.PI * 2); c.stroke();
+        c.fillStyle = '#ffb703';
+        roundRect(c, -3, -10, 6, 20, 2); c.fill();
+        break;
+      }
+      case 'redJack': {
+        c.strokeStyle = '#e63946'; c.lineWidth = 3.5;
+        c.beginPath(); c.moveTo(-13, 0); c.lineTo(0, -10); c.lineTo(13, 0); c.lineTo(0, 10); c.closePath(); c.stroke();
+        c.fillStyle = '#495057';
+        roundRect(c, -9, 9, 18, 4, 1.5); c.fill();
+        roundRect(c, -7, -13, 14, 3.5, 1.5); c.fill();
+        break;
+      }
+
+      // --- Door 9: Fuel Flap ---
+      case 'fuelCap': {
+        c.fillStyle = '#e63946';
+        c.beginPath(); c.arc(0, 0, 12, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#9d0208';
+        roundRect(c, -10, -3, 20, 6, 2); c.fill();
+        break;
+      }
+      case 'fuelPipe': {
+        c.fillStyle = '#adb5bd';
+        c.beginPath(); c.arc(0, 0, 12, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#2b2d42';
+        c.beginPath(); c.arc(0, 0, 7.5, 0, Math.PI * 2); c.fill();
+        break;
+      }
+      case 'ballChain': {
+        c.fillStyle = '#ced4da';
+        for (let i = 0; i < 7; i++) {
+          const a = i * 0.45;
+          c.beginPath(); c.arc(-10 + i * 3.3, Math.sin(a) * 6, 2.2, 0, Math.PI * 2); c.fill();
+        }
+        break;
+      }
+      case 'fuelFilter': {
+        c.fillStyle = '#e9ecef';
+        roundRect(c, -7, -11, 14, 22, 4); c.fill();
+        c.fillStyle = '#ffd166';
+        roundRect(c, -5, -5, 10, 12, 2); c.fill();
+        break;
+      }
+      case 'groundClip': {
+        c.strokeStyle = '#38b000'; c.lineWidth = 3;
+        c.beginPath(); c.moveTo(-12, 8); c.quadraticCurveTo(0, -8, 8, 0); c.stroke();
+        c.fillStyle = '#ffb703';
+        c.beginPath(); c.moveTo(6, -4); c.lineTo(14, -1); c.lineTo(6, 5); c.closePath(); c.fill();
+        break;
+      }
+
+      // --- Door 10: Rear Wheel Well ---
+      case 'rearRotor': {
+        c.fillStyle = '#ced4da';
+        c.beginPath(); c.arc(0, 0, 15, 0, Math.PI * 2); c.fill();
+        c.strokeStyle = '#6c757d'; c.lineWidth = 2;
+        c.beginPath(); c.arc(0, 0, 11, 0, Math.PI * 2); c.stroke();
+        c.fillStyle = '#343a40';
+        c.beginPath(); c.arc(0, 0, 5.5, 0, Math.PI * 2); c.fill();
+        break;
+      }
+      case 'airSusBlue': {
+        c.fillStyle = '#0077b6';
+        roundRect(c, -9, -11, 18, 10, 5); c.fill();
+        roundRect(c, -9, 0, 18, 10, 5); c.fill();
+        c.fillStyle = '#adb5bd';
+        roundRect(c, -10, -14, 20, 3, 1); c.fill();
+        roundRect(c, -10, 10, 20, 3, 1); c.fill();
+        break;
+      }
+      case 'leafSpring': {
+        c.strokeStyle = '#6c757d'; c.lineWidth = 3.5; c.lineCap = 'round';
+        c.beginPath(); c.arc(0, -10, 18, Math.PI * 0.22, Math.PI * 0.78); c.stroke();
+        c.beginPath(); c.arc(0, -7, 14, Math.PI * 0.25, Math.PI * 0.75); c.stroke();
+        c.fillStyle = '#ffb703';
+        roundRect(c, -3, 3, 6, 9, 1); c.fill();
+        break;
+      }
+      case 'axleShaft': {
+        c.fillStyle = '#495057';
+        roundRect(c, -16, -4, 32, 8, 3); c.fill();
+        c.fillStyle = '#adb5bd';
+        roundRect(c, -5, -9, 10, 18, 4); c.fill();
+        break;
+      }
+      case 'levelSensor': {
+        c.strokeStyle = '#ffd166'; c.lineWidth = 3.5;
+        c.beginPath(); c.moveTo(-10, 8); c.lineTo(0, -6); c.lineTo(12, -6); c.stroke();
+        c.fillStyle = '#ef476f';
+        c.beginPath(); c.arc(-10, 8, 4, 0, Math.PI * 2); c.arc(0, -6, 3.5, 0, Math.PI * 2); c.fill();
+        break;
+      }
+
+      // --- Door 11: Roof Red Light Dome ---
+      case 'rotMirrorL':
+      case 'rotMirrorR': {
+        const phase = kind === 'rotMirrorL' ? 0 : Math.PI;
+        const wScale = activeAnim ? Math.cos(t * 8 + phase) : 0.85;
+        c.fillStyle = '#adb5bd';
+        roundRect(c, -8, 7, 16, 5, 2); c.fill();
+        c.fillStyle = '#fff0f3';
+        c.beginPath(); c.ellipse(0, -2, Math.max(2, Math.abs(wScale) * 12), 10, 0, 0, Math.PI * 2); c.fill();
+        c.fillStyle = activeAnim ? '#ff0a54' : '#ff4d6d';
+        c.beginPath(); c.arc(0, -2, 4.5, 0, Math.PI * 2); c.fill();
+        break;
+      }
+      case 'ledCrystal': {
+        c.fillStyle = activeAnim ? '#ffffff' : '#ffe5ec';
+        c.beginPath();
+        for (let i = 0; i < 8; i++) {
+          const r = i % 2 === 0 ? 14 : 6;
+          const a = (i / 8) * Math.PI * 2 + (activeAnim ? t * 2 : 0);
+          if (i === 0) c.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else c.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        c.closePath(); c.fill();
+        c.fillStyle = '#ff0a54';
+        c.beginPath(); c.arc(0, 0, 5, 0, Math.PI * 2); c.fill();
+        break;
+      }
+      case 'goldGear': {
+        c.save();
+        if (activeAnim) c.rotate(-t * 6);
+        c.fillStyle = '#ffb703';
+        c.beginPath();
+        for (let i = 0; i < 12; i++) {
+          const r = i % 2 === 0 ? 13 : 9;
+          const a = (i / 12) * Math.PI * 2;
+          if (i === 0) c.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else c.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        c.closePath(); c.fill();
+        c.fillStyle = '#2b2d42';
+        c.beginPath(); c.arc(0, 0, 4, 0, Math.PI * 2); c.fill();
+        c.restore();
+        break;
+      }
+      case 'sirenHornUnit': {
+        c.fillStyle = '#adb5bd';
+        roundRect(c, -13, -7, 9, 14, 2); c.fill();
+        c.fillStyle = '#ced4da';
+        c.beginPath(); c.moveTo(-4, -6); c.lineTo(12, -13); c.lineTo(12, 13); c.lineTo(-4, 6); c.closePath(); c.fill();
+        break;
+      }
+
+      // --- Door 12: Roof Vent Hatch ---
+      case 'ventFan': {
+        c.save();
+        if (activeAnim) c.rotate(t * 9);
+        c.fillStyle = '#48cae4';
+        for (let i = 0; i < 4; i++) {
+          c.rotate(Math.PI / 2);
+          c.beginPath(); c.ellipse(0, -8, 4.5, 7, 0.3, 0, Math.PI * 2); c.fill();
+        }
+        c.fillStyle = '#023e8a';
+        c.beginPath(); c.arc(0, 0, 4, 0, Math.PI * 2); c.fill();
+        c.restore();
+        break;
+      }
+      case 'aluDuct': {
+        c.fillStyle = '#adb5bd';
+        for (let x = -12; x <= 8; x += 5) {
+          roundRect(c, x, -7, 4.2, 14, 2); c.fill();
+        }
+        break;
+      }
+      case 'solarCell': {
+        c.fillStyle = '#023e8a';
+        roundRect(c, -14, -10, 28, 20, 2); c.fill();
+        c.strokeStyle = '#90e0ef'; c.lineWidth = 1.2;
+        c.beginPath();
+        c.moveTo(-5, -10); c.lineTo(-5, 10); c.moveTo(5, -10); c.lineTo(5, 10);
+        c.moveTo(-14, 0); c.lineTo(14, 0);
+        c.stroke();
+        break;
+      }
+      case 'gpsDome': {
+        c.fillStyle = '#38b000';
+        roundRect(c, -13, 3, 26, 5, 1.5); c.fill();
+        c.fillStyle = '#ffffff';
+        c.beginPath(); c.arc(0, 3, 9, Math.PI, 0); c.closePath(); c.fill();
+        break;
+      }
+      case 'ledDriver': {
+        c.fillStyle = '#ced4da';
+        roundRect(c, -13, -8, 26, 16, 3); c.fill();
+        c.fillStyle = '#ffbe0b';
+        roundRect(c, -9, -4, 18, 8, 2); c.fill();
+        break;
+      }
+
+      // --- Door 13: Rear Left Door ---
+      case 'subStretcher': {
+        c.fillStyle = '#adb5bd';
+        roundRect(c, -9, -16, 3, 32, 1); c.fill();
+        roundRect(c, 6, -16, 3, 32, 1); c.fill();
+        c.fillStyle = '#06d6a0';
+        roundRect(c, -6, -12, 12, 24, 2); c.fill();
+        break;
+      }
+      case 'orangeBoard': {
+        c.fillStyle = '#fb8500';
+        roundRect(c, -8, -16, 16, 32, 5); c.fill();
+        c.fillStyle = '#2b2d42';
+        for (let y = -10; y <= 10; y += 10) {
+          roundRect(c, -6, y - 2, 2.5, 4, 1); c.fill();
+          roundRect(c, 3.5, y - 2, 2.5, 4, 1); c.fill();
+        }
+        break;
+      }
+      case 'foldedBlankets': {
+        c.fillStyle = '#3a86ff';
+        roundRect(c, -14, 0, 28, 8, 3); c.fill();
+        c.fillStyle = '#ffd166';
+        roundRect(c, -14, -9, 28, 8, 3); c.fill();
+        break;
+      }
+      case 'spotLight': {
+        c.fillStyle = '#495057';
+        roundRect(c, -11, -8, 22, 13, 4); c.fill();
+        c.fillStyle = (activeAnim || currentStage >= 1) ? '#fff3b0' : '#e9ecef';
+        roundRect(c, -8, -5, 16, 7, 2); c.fill();
+        break;
+      }
+      case 'beltBuckle': {
+        c.fillStyle = '#3a86ff';
+        roundRect(c, -16, -4, 12, 8, 2); c.fill();
+        c.fillStyle = '#ef476f';
+        roundRect(c, 4, -4, 12, 8, 2); c.fill();
+        c.fillStyle = '#adb5bd';
+        roundRect(c, -5, -6, 10, 12, 2); c.fill();
+        break;
+      }
+
+      // --- Door 14: Rear Right Door ---
+      case 'multiMonitor': {
+        c.fillStyle = '#1d2636';
+        roundRect(c, -17, -13, 34, 26, 4); c.fill();
+        const waveCols = ['#06d6a0', '#4cc9f0', '#ffbe0b'];
+        waveCols.forEach((wc, idx) => {
+          c.strokeStyle = wc; c.lineWidth = 1.8;
+          c.beginPath();
+          const base = -6 + idx * 6;
+          for (let x = -13; x <= 13; x += 2) {
+            const ph = activeAnim ? t * 8 + idx * 2 : idx;
+            const wy = base + Math.sin(x * 0.45 + ph) * 2.2;
+            if (x === -13) c.moveTo(x, wy);
+            else c.lineTo(x, wy);
+          }
+          c.stroke();
+        });
+        break;
+      }
+      case 'aedCase': {
+        c.fillStyle = '#ff7b00';
+        roundRect(c, -13, -11, 26, 22, 5); c.fill();
+        // Heart shape
+        c.fillStyle = '#ffffff';
+        c.beginPath();
+        c.moveTo(0, 7);
+        c.bezierCurveTo(-11, -1, -6, -9, 0, -3);
+        c.bezierCurveTo(6, -9, 11, -1, 0, 7);
+        c.fill();
+        c.fillStyle = '#ff0a54';
+        c.beginPath(); c.moveTo(1, -4); c.lineTo(-2, 1); c.lineTo(0.5, 1); c.lineTo(-1, 5); c.lineTo(2.5, 0); c.lineTo(0, 0); c.closePath(); c.fill();
+        break;
+      }
+      case 'suctionBottle': {
+        c.fillStyle = 'rgba(230,248,255,0.9)';
+        roundRect(c, -9, -8, 18, 20, 4); c.fill();
+        c.fillStyle = '#48cae4';
+        roundRect(c, -7, 2, 14, 8, 2); c.fill();
+        c.fillStyle = '#0077b6';
+        roundRect(c, -10, -12, 20, 5, 2); c.fill();
+        break;
+      }
+      case 'colorDrawers': {
+        c.fillStyle = '#dee2e6';
+        roundRect(c, -15, -13, 30, 26, 3); c.fill();
+        const dCols = ['#ff8fab', '#ffd166', '#72efdd'];
+        dCols.forEach((dc, i) => {
+          c.fillStyle = dc;
+          roundRect(c, -12, -10 + i * 7.5, 24, 6, 1.5); c.fill();
+          c.fillStyle = '#ffffff';
+          roundRect(c, -4, -8.5 + i * 7.5, 8, 2, 1); c.fill();
+        });
+        break;
+      }
+      case 'domeLightBar': {
+        c.fillStyle = '#adb5bd';
+        roundRect(c, -17, -6, 34, 12, 6); c.fill();
+        c.fillStyle = (activeAnim || currentStage >= 1) ? '#fff9db' : '#f8f9fa';
+        roundRect(c, -14, -3.5, 28, 7, 3.5); c.fill();
+        break;
+      }
+    }
+    c.restore();
+  }
+
+  // =========================================================
+  // Background & Parking Lot (Sky Stages + 12+ Props)
+  // =========================================================
+  function updateStages(dt) {
+    const openedCount = collectedDoors.length;
+    let newStage = 0;
+    if (openedCount >= 14) newStage = 3;
+    else if (openedCount >= 10) newStage = 2;
+    else if (openedCount >= 5) newStage = 1;
+
+    if (newStage !== currentStage) {
+      if (newStage > currentStage && newStage < 3) sfxStageChange();
+      if (newStage === 3 && !finaleTriggered) {
+        finaleTriggered = true;
+        jumpTimer = 4.2;
+        sfxHappySirenAndJump();
+        spawnConfetti(90);
+      }
+      currentStage = newStage;
+    }
+
+    const targets = currentStage === 0 ? [1, 0, 0]
+                  : currentStage === 1 ? [0, 1, 0]
+                  : [0, 0, 1];
+    for (let i = 0; i < 3; i++) {
+      stageBlend[i] = lerp(stageBlend[i], targets[i], Math.min(1, dt * 1.8));
+    }
+  }
+
+  function spawnConfetti(count) {
+    const cols = ['#ff4d6d', '#ffd166', '#06d6a0', '#4cc9f0', '#c77dff', '#ffffff'];
+    for (let i = 0; i < count; i++) {
+      confetti.push({
+        x: 160 + Math.random() * 960,
+        y: 60 + Math.random() * 140,
+        vx: (Math.random() - 0.5) * 220,
+        vy: -120 - Math.random() * 180,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 8,
+        col: cols[i % cols.length],
+        size: 6 + Math.random() * 7,
+        life: 3.5 + Math.random() * 2
+      });
+    }
+  }
+
+  function drawSkyAndParking(t) {
+    const wDay = stageBlend[0];
+    const wSun = stageBlend[1];
+    const wNig = stageBlend[2];
+
+    const topCol = [
+      Math.round(108 * wDay + 242 * wSun + 18 * wNig),
+      Math.round(196 * wDay + 112 * wSun + 26 * wNig),
+      Math.round(250 * wDay + 89 * wSun + 62 * wNig)
+    ];
+    const botCol = [
+      Math.round(208 * wDay + 255 * wSun + 38 * wNig),
+      Math.round(240 * wDay + 196 * wSun + 56 * wNig),
+      Math.round(255 * wDay + 112 * wSun + 105 * wNig)
+    ];
+
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, 485);
+    skyGrad.addColorStop(0, `rgb(${topCol[0]},${topCol[1]},${topCol[2]})`);
+    skyGrad.addColorStop(1, `rgb(${botCol[0]},${botCol[1]},${botCol[2]})`);
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, W, 485);
+
+    // Sun / Sunset Orb / Moon & Stars
+    if (wDay + wSun > 0.05) {
+      const sunY = 95 + wSun * 150;
+      const sunX = 930;
+      ctx.save();
+      ctx.globalAlpha = wDay + wSun;
+      const sg = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, 75);
+      sg.addColorStop(0, '#fffbe0');
+      sg.addColorStop(0.45, wSun > 0.5 ? '#ff9e00' : '#ffe066');
+      sg.addColorStop(1, 'rgba(255,180,50,0)');
+      ctx.fillStyle = sg;
+      ctx.beginPath(); ctx.arc(sunX, sunY, 75, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+
+    if (wNig + wSun * 0.4 > 0.05) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, wNig + wSun * 0.25);
+      for (let i = 0; i < 28; i++) {
+        const sx = (i * 173 + 60) % 1220;
+        const sy = (i * 89 + 28) % 230;
+        const tw = 1.5 + Math.sin(t * 3 + i) * 1.1;
+        ctx.fillStyle = '#fff9db';
+        ctx.beginPath(); ctx.arc(sx, sy, Math.max(0.6, tw), 0, Math.PI * 2); cStar(sx, sy, tw); ctx.fill();
+      }
+      // Moon
+      ctx.globalAlpha = wNig;
+      ctx.fillStyle = '#fff3b0';
+      ctx.beginPath(); ctx.arc(960, 82, 32, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = `rgb(${topCol[0]},${topCol[1]},${topCol[2]})`;
+      ctx.beginPath(); ctx.arc(973, 74, 27, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+
+    // Soft Drifting Clouds
+    ctx.save();
+    ctx.globalAlpha = 0.75 * wDay + 0.45 * wSun + 0.12 * wNig;
+    ctx.fillStyle = wSun > 0.4 ? '#ffd6a5' : '#ffffff';
+    for (let i = 0; i < 4; i++) {
+      const cx = ((i * 340 + t * 14) % 1440) - 80;
+      const cy = 68 + (i % 2) * 44;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 26, 0, Math.PI * 2);
+      ctx.arc(cx + 24, cy - 8, 32, 0, Math.PI * 2);
+      ctx.arc(cx + 52, cy, 24, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Distant Greenery Belt
+    ctx.fillStyle = lerpColor([118, 192, 125], [32, 52, 68], wNig * 0.85 + wSun * 0.3);
+    ctx.fillRect(0, 435, W, 55);
+
+    // Asphalt Parking Lot
+    const aspCol = lerpColor([110, 120, 134], [46, 54, 72], wNig * 0.85 + wSun * 0.35);
+    ctx.fillStyle = aspCol;
+    ctx.fillRect(0, 475, W, 160);
+
+    // Sidewalk Curb
+    ctx.fillStyle = lerpColor([198, 206, 216], [88, 98, 118], wNig * 0.8 + wSun * 0.3);
+    ctx.fillRect(0, 462, W, 16);
+
+    // White Parking Stall Lines (12th+ visual element)
+    ctx.strokeStyle = `rgba(255,255,255,${0.75 - wNig * 0.3})`;
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(115, 595); ctx.lineTo(185, 500); ctx.lineTo(1110, 500); ctx.lineTo(1185, 595);
+    ctx.stroke();
+
+    const nightLight = Math.min(1, wSun * 0.85 + wNig);
+
+    // Prop 1: Fire/Ambulance Station Building
+    const stB = Math.sin(propAnimations.station * Math.PI) * 5;
+    ctx.fillStyle = lerpColor([232, 224, 213], [86, 88, 110], wNig * 0.75 + wSun * 0.25);
+    roundRect(ctx, 72, 120 - stB, 295, 344 + stB, 8); ctx.fill();
+    ctx.fillStyle = '#d62828';
+    roundRect(ctx, 64, 112 - stB, 311, 22, 6); ctx.fill();
+    // Station Bay Shutter
+    ctx.fillStyle = lerpColor([173, 181, 189], [72, 82, 98], wNig * 0.7);
+    roundRect(ctx, 108, 275, 165, 187, 4); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.15)'; ctx.lineWidth = 2;
+    for (let sy = 295; sy < 460; sy += 22) {
+      ctx.beginPath(); ctx.moveTo(110, sy); ctx.lineTo(271, sy); ctx.stroke();
+    }
+    // Station Windows (glow in sunset/night!)
+    for (let wx = 0; wx < 3; wx++) {
+      const winX = 104 + wx * 78;
+      ctx.fillStyle = nightLight > 0.2 ? `rgba(255, 224, 130, ${0.4 + nightLight * 0.6})` : '#a2d2ff';
+      roundRect(ctx, winX, 165, 54, 64, 5); ctx.fill();
+      if (nightLight > 0.3) {
+        ctx.fillStyle = `rgba(255, 210, 100, ${nightLight * 0.18})`;
+        roundRect(ctx, winX - 6, 159, 66, 76, 8); ctx.fill();
+      }
+    }
+    drawCrossMark(ctx, 322, 196, 20, '#e63946');
+
+    // Prop 2: Roof Beacon on Station
+    ctx.fillStyle = '#6c757d';
+    roundRect(ctx, 205, 88, 30, 26, 3); ctx.fill();
+    ctx.fillStyle = (currentStage >= 2 && Math.sin(t * 7) > 0) ? '#ffccd5' : '#ff2a54';
+    ctx.beginPath(); ctx.arc(220, 82, 13, Math.PI, 0); ctx.closePath(); ctx.fill();
+
+    // Prop 3: Drink Light Box / Dispenser (No text, pure colorful buttons & cans)
+    const vb = Math.sin(propAnimations.vending * Math.PI) * 6;
+    ctx.fillStyle = '#2b7de9';
+    roundRect(ctx, 378, 320 - vb, 64, 142 + vb, 6); ctx.fill();
+    ctx.fillStyle = nightLight > 0.2 ? '#fff8d6' : '#e0fbfc';
+    roundRect(ctx, 386, 332 - vb, 48, 62, 4); ctx.fill();
+    const canCols = ['#ff595e', '#ffca3a', '#8ac926', '#1982c4'];
+    canCols.forEach((cc, i) => {
+      ctx.fillStyle = cc;
+      roundRect(ctx, 391 + i * 10.5, 344 - vb, 8, 18, 2); ctx.fill();
+      roundRect(ctx, 391 + i * 10.5, 370 - vb, 8, 18, 2); ctx.fill();
+    });
+    ctx.fillStyle = '#1d3557';
+    roundRect(ctx, 390, 424, 40, 22, 3); ctx.fill();
+
+    // Prop 4 & 5: Swaying Trees Left & Right
+    drawTree(68, 462, 1.0, t, propAnimations.treeL, wNig);
+    drawTree(1205, 462, 1.08, t + 1.4, propAnimations.treeR, wNig);
+
+    // Prop 6: Flowering Bush
+    const bushSway = Math.sin(t * 2.2) * 2 + Math.sin(propAnimations.bush * Math.PI) * 7;
+    ctx.fillStyle = lerpColor([76, 175, 80], [28, 72, 54], wNig * 0.7);
+    ctx.beginPath();
+    ctx.arc(1105 + bushSway, 444, 26, 0, Math.PI * 2);
+    ctx.arc(1132 + bushSway, 438, 30, 0, Math.PI * 2);
+    ctx.arc(1158 + bushSway, 446, 24, 0, Math.PI * 2);
+    ctx.fill();
+    ['#ff8fab', '#ffd166', '#ff8fab'].forEach((fc, idx) => {
+      ctx.fillStyle = fc;
+      ctx.beginPath(); ctx.arc(1105 + idx * 24 + bushSway, 436 + (idx % 2) * 8, 5, 0, Math.PI * 2); ctx.fill();
+    });
+
+    // Prop 7 & 8: Street Lamps (Glow warmly in Sunset & Night)
+    drawStreetLamp(488, 462, nightLight);
+    drawStreetLamp(1078, 462, nightLight);
+
+    // Prop 9: Red Fire Hydrant
+    const hyB = Math.sin(propAnimations.hydrant * Math.PI) * 9;
+    ctx.fillStyle = '#e63946';
+    roundRect(ctx, 68, 424 - hyB, 28, 44 + hyB, 6); ctx.fill();
+    ctx.beginPath(); cArc(82, 424 - hyB, 14); ctx.fill();
+    ctx.fillStyle = '#ced4da';
+    roundRect(ctx, 61, 434 - hyB, 42, 10, 3); ctx.fill();
+    ctx.beginPath(); ctx.arc(82, 440 - hyB, 6, 0, Math.PI * 2); ctx.fill();
+
+    // Prop 13: Wheel Stop Block under parking space
+    ctx.fillStyle = '#ffd166';
+    roundRect(ctx, 415, 566, 120, 16, 4); ctx.fill();
+    roundRect(ctx, 945, 566, 120, 16, 4); ctx.fill();
+  }
+
+  function cStar(x, y, r) {
+    ctx.moveTo(x + r, y);
+  }
+  function cArc(x, y, r) {
+    ctx.arc(x, y, r, Math.PI, 0);
+  }
+
+  function drawTree(tx, baseY, sc, t, bounce, wNig) {
+    const sway = Math.sin(t * 1.6) * 4 + Math.sin(bounce * Math.PI) * 10;
+    ctx.save();
+    ctx.translate(tx, baseY);
+    ctx.scale(sc, sc);
+    ctx.fillStyle = lerpColor([125, 85, 58], [62, 44, 38], wNig * 0.7);
+    roundRect(ctx, -12, -110, 24, 110, 6); ctx.fill();
+    ctx.fillStyle = lerpColor([67, 170, 92], [25, 68, 52], wNig * 0.75);
+    ctx.beginPath();
+    ctx.arc(-22 + sway, -125, 38, 0, Math.PI * 2);
+    ctx.arc(22 + sway, -122, 36, 0, Math.PI * 2);
+    ctx.arc(sway, -158, 44, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawStreetLamp(lx, baseY, nightLight) {
+    ctx.fillStyle = '#4a5568';
+    roundRect(ctx, lx - 4, baseY - 340, 8, 340, 3); ctx.fill();
+    roundRect(ctx, lx - 4, baseY - 342, 34, 8, 4); ctx.fill();
+    ctx.fillStyle = nightLight > 0.2 ? '#fff3b0' : '#cbd5e1';
+    ctx.beginPath(); ctx.ellipse(lx + 24, baseY - 332, 14, 7, 0, 0, Math.PI * 2); ctx.fill();
+
+    if (nightLight > 0.15) {
+      const lg = ctx.createRadialGradient(lx + 24, baseY - 330, 6, lx + 24, baseY - 210, 175);
+      lg.addColorStop(0, `rgba(255, 232, 140, ${nightLight * 0.45})`);
+      lg.addColorStop(1, 'rgba(255, 220, 100, 0)');
+      ctx.fillStyle = lg;
+      ctx.beginPath();
+      ctx.moveTo(lx + 10, baseY - 332);
+      ctx.lineTo(lx - 75, baseY);
+      ctx.lineTo(lx + 125, baseY);
+      ctx.lineTo(lx + 38, baseY - 332);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  function drawForegroundCones() {
+    // Prop 10, 11, 12: Cones & Striped Bar
+    drawCone(198, 588, propAnimations.coneL);
+    drawCone(1188, 585, propAnimations.coneR);
+    drawCone(1118, 540, propAnimations.coneBar);
+
+    // Striped Cone Bar between right cones
+    ctx.save();
+    const cb = Math.sin(propAnimations.coneBar * Math.PI) * 7;
+    ctx.translate(0, -cb);
+    ctx.strokeStyle = '#ffd166';
+    ctx.lineWidth = 10;
+    ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(1120, 495); ctx.lineTo(1188, 535); ctx.stroke();
+    ctx.strokeStyle = '#2b2d42';
+    ctx.setLineDash([12, 12]);
+    ctx.beginPath(); ctx.moveTo(1120, 495); ctx.lineTo(1188, 535); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawCone(cx, baseY, bounce) {
+    const b = Math.sin(bounce * Math.PI) * 14;
+    ctx.save();
+    ctx.translate(cx, baseY - b);
+    ctx.fillStyle = '#e63946';
+    roundRect(ctx, -22, -8, 44, 8, 3); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-16, -8); ctx.lineTo(-5, -58); ctx.lineTo(5, -58); ctx.lineTo(16, -8);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(-12, -23); ctx.lineTo(-9, -37); ctx.lineTo(9, -37); ctx.lineTo(12, -23);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  // =========================================================
+  // Giant Panoramic 2.5D Ambulance (Over 75% of stage width!)
+  // =========================================================
+  function drawAmbulance(t) {
+    let jumpY = 0;
+    let tilt = 0;
+    if (jumpTimer > 0) {
+      jumpY = -Math.abs(Math.sin(jumpPhase * 7.5)) * 26 * Math.min(1, jumpTimer);
+      tilt = Math.sin(jumpPhase * 15) * 0.016 * Math.min(1, jumpTimer);
+    }
+
+    // Ground Shadow under Ambulance
+    ctx.fillStyle = 'rgba(15, 22, 36, 0.38)';
+    ctx.beginPath();
+    ctx.ellipse(640, 566, 515 + jumpY * 0.6, 26, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.translate(640, 360 + jumpY);
+    ctx.rotate(tilt);
+    ctx.translate(-640, -360);
+
+    const isLit = currentStage >= 1;
+    const isAnim = currentStage >= 2;
+
+    // 1. Roof Perspective Deck (Top 3D plane)
+    ctx.fillStyle = '#e3eaf2';
+    ctx.beginPath();
+    ctx.moveTo(150, 178);
+    ctx.lineTo(355, 128);
+    ctx.lineTo(918, 128);
+    ctx.lineTo(950, 182);
+    ctx.lineTo(355, 182);
+    ctx.closePath();
+    ctx.fill();
+
+    // 2. Rear Face Box (Left 3D plane showing rear double doors)
+    ctx.fillStyle = '#e7edf4';
+    roundRect(ctx, 122, 176, 236, 344, 14);
+    ctx.fill();
+    ctx.strokeStyle = '#c5d0dc';
+    ctx.lineWidth = 3;
+    roundRect(ctx, 122, 176, 236, 344, 14);
+    ctx.stroke();
+
+    // Rear Bumper & Tail Lights
+    ctx.fillStyle = '#8d99ae';
+    roundRect(ctx, 116, 502, 246, 26, 8); ctx.fill();
+    const tailGlow = isLit || (currentStage === 3 && Math.sin(t * 12) > 0);
+    ctx.fillStyle = tailGlow ? '#ff4d6d' : '#c9184a';
+    roundRect(ctx, 122, 345, 9, 55, 3); ctx.fill();
+    roundRect(ctx, 349, 345, 9, 55, 3); ctx.fill();
+
+    // 3. Main Side Body & Front Cab Silhouette
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.moveTo(355, 176);
+    ctx.lineTo(918, 176);
+    ctx.quadraticCurveTo(942, 178, 955, 274);
+    ctx.lineTo(1110, 290);
+    ctx.quadraticCurveTo(1160, 298, 1162, 355);
+    ctx.lineTo(1162, 502);
+    ctx.lineTo(1140, 520);
+    ctx.lineTo(355, 520);
+    ctx.closePath();
+    ctx.fill();
+
+    // Front Windshield (3D angled glass)
+    const glassGrad = ctx.createLinearGradient(915, 190, 965, 280);
+    glassGrad.addColorStop(0, '#90e0ef');
+    glassGrad.addColorStop(1, '#48cae4');
+    ctx.fillStyle = glassGrad;
+    ctx.beginPath();
+    ctx.moveTo(920, 192);
+    ctx.lineTo(944, 196);
+    ctx.lineTo(960, 274);
+    ctx.lineTo(936, 274);
+    ctx.closePath();
+    ctx.fill();
+
+    // Red Ambulance Stripe along whole body
+    ctx.fillStyle = '#e63946';
+    ctx.fillRect(124, 326, 232, 22);
+    ctx.fillRect(355, 326, 735, 24);
+    ctx.fillRect(355, 488, 795, 10);
+
+    // Front Headlights & Light Beams (Stage 2+ Sunset/Night!)
+    const headOn = isLit;
+    ctx.fillStyle = headOn ? '#fff9db' : '#e2eafc';
+    roundRect(ctx, 1138, 310, 24, 34, 6); ctx.fill();
+    if (headOn) {
+      const hg = ctx.createLinearGradient(1158, 325, 1280, 385);
+      hg.addColorStop(0, 'rgba(255, 248, 185, 0.65)');
+      hg.addColorStop(1, 'rgba(255, 248, 185, 0)');
+      ctx.fillStyle = hg;
+      ctx.beginPath();
+      ctx.moveTo(1160, 314); ctx.lineTo(1280, 280); ctx.lineTo(1280, 445); ctx.lineTo(1160, 344);
+      ctx.closePath(); ctx.fill();
+    }
+
+    // Front Bumper
+    ctx.fillStyle = '#8d99ae';
+    roundRect(ctx, 1082, 496, 86, 26, 8); ctx.fill();
+
+    // Emblem Icons on Body (No Text!)
+    drawStarOfLife(ctx, 680, 154, 15, '#2b7de9');
+    drawCrossMark(ctx, 964, 238, 11, '#e63946');
+
+    // Roof Siren Beam Glow in Night / Finale
+    if (isAnim) {
+      ctx.save();
+      const beamAng = t * 5.5;
+      const bx = 808;
+      const by = 140;
+      for (let b = 0; b < 2; b++) {
+        const a = beamAng + b * Math.PI;
+        const dx = Math.cos(a) * 260;
+        const rg = ctx.createRadialGradient(bx, by, 10, bx + dx * 0.5, by, 230);
+        rg.addColorStop(0, 'rgba(255, 30, 75, 0.5)');
+        rg.addColorStop(1, 'rgba(255, 30, 75, 0)');
+        ctx.fillStyle = rg;
+        ctx.beginPath();
+        ctx.moveTo(bx, by - 12);
+        ctx.lineTo(bx + dx, by - 95);
+        ctx.lineTo(bx + dx, by + 75);
+        ctx.lineTo(bx, by + 12);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 4. Draw All 14 Door Interiors FIRST, then Door Covers on top
+    DOORS.forEach(d => drawDoorInterior(d, t, isLit, isAnim));
+    DOORS.forEach(d => drawDoorCover(d, t, isAnim));
+
+    ctx.restore();
+  }
+
+  function drawDoorInterior(d, t, isLit, isAnim) {
+    const st = doorStates[d.id];
+    if (st.progress <= 0.01) {
+      // For wheel arches, still draw tire base behind closed wheel cover
+      if (d.openStyle === 'wheelCover') {
+        drawClosedWheelBase(d);
+      }
+      return;
+    }
+
+    ctx.save();
+    // Clip interior cavity
+    if (d.openStyle === 'wheelCover') {
+      ctx.fillStyle = '#1b2230';
+      ctx.beginPath();
+      ctx.arc(d.x + d.w * 0.5, d.y + d.h * 0.54, d.w * 0.49, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.clip();
+    } else if (d.openStyle === 'domeLift') {
+      roundRect(ctx, d.x + 4, d.y + 10, d.w - 8, d.h - 10, 22);
+      ctx.clip();
+    } else {
+      roundRect(ctx, d.x + 3, d.y + 3, d.w - 6, d.h - 6, 8);
+      ctx.clip();
+    }
+
+    // Interior Cavity Background (Lights up warmly in Sunset & Night!)
+    if (isLit) {
+      const ig = ctx.createRadialGradient(
+        d.x + d.w * 0.5, d.y + d.h * 0.2, 8,
+        d.x + d.w * 0.5, d.y + d.h * 0.55, Math.max(d.w, d.h) * 0.85
+      );
+      ig.addColorStop(0, '#fff3c4');
+      ig.addColorStop(0.55, '#605c4e');
+      ig.addColorStop(1, '#232b3a');
+      ctx.fillStyle = ig;
+    } else {
+      const dg = ctx.createLinearGradient(d.x, d.y, d.x, d.y + d.h);
+      dg.addColorStop(0, '#364156');
+      dg.addColorStop(1, '#1f2736');
+      ctx.fillStyle = dg;
+    }
+    ctx.fillRect(d.x, d.y, d.w, d.h);
+
+    // Subtle interior shelving / pipe framing lines for ultra rich detail
+    ctx.strokeStyle = isLit ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 2;
+    if (d.id === 'd5' || d.id === 'd6' || d.id === 'd13' || d.id === 'd14') {
+      ctx.beginPath();
+      ctx.moveTo(d.x + 6, d.y + d.h * 0.45); ctx.lineTo(d.x + d.w - 6, d.y + d.h * 0.45);
+      ctx.moveTo(d.x + 6, d.y + d.h * 0.72); ctx.lineTo(d.x + d.w - 6, d.y + d.h * 0.72);
+      ctx.stroke();
+    } else {
+      ctx.strokeRect(d.x + 8, d.y + 8, d.w - 16, d.h - 16);
+    }
+
+    // Draw all 5 Detailed Parts inside this compartment
+    const partBaseSize = Math.min(d.w, d.h) < 85 ? 25 : 36;
+    d.items.forEach((item, idx) => {
+      const ix = d.x + d.w * item.rx;
+      const iy = d.y + d.h * item.ry;
+      const pop = st.itemPop[idx];
+      const sc = 1 + Math.sin(pop * Math.PI) * 0.35;
+
+      ctx.save();
+      ctx.translate(ix, iy);
+      ctx.scale(sc, sc);
+      drawPartGraphic(ctx, item.kind, 0, 0, partBaseSize, t, isAnim);
+
+      // Gentle twinkle on uncollected parts when door is open
+      if (st.opened && !collectedItemSet.has(item.id)) {
+        const pulse = 0.5 + 0.5 * Math.sin(t * 5 + idx * 1.3);
+        ctx.fillStyle = `rgba(255, 245, 160, ${0.45 + pulse * 0.5})`;
+        ctx.beginPath();
+        ctx.arc(partBaseSize * 0.34, -partBaseSize * 0.34, 3 + pulse * 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+
+    // Inner Frame Shadow
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+    ctx.lineWidth = 4;
+    roundRect(ctx, d.x + 3, d.y + 3, d.w - 6, d.h - 6, 8);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawClosedWheelBase(d) {
+    const cx = d.x + d.w * 0.5;
+    const cy = d.y + d.h * 0.54;
+    const r = d.w * 0.44;
+    ctx.fillStyle = '#1e2430';
+    ctx.beginPath(); ctx.arc(cx, cy, r + 6, Math.PI, 0); ctx.fill();
+  }
+
+  function drawDoorCover(d, t, isAnim) {
+    const st = doorStates[d.id];
+    const p = st.progress;
+
+    ctx.save();
+
+    // Transform cover according to opening mechanism so opened covers stay visible & don't block neighbors!
+    if (d.openStyle === 'wheelCover') {
+      const cx = d.x + d.w * 0.5;
+      const cy = d.y + d.h * 0.54;
+      const r = d.w * 0.44;
+      ctx.translate(0, p * 44);
+      ctx.translate(cx, cy + r);
+      ctx.scale(1, 1 - p * 0.62);
+      ctx.translate(-cx, -(cy + r));
+
+      // Tire & Silver Rim
+      ctx.fillStyle = '#252b36';
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ced4da';
+      ctx.beginPath(); ctx.arc(cx, cy, r * 0.58, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#e63946';
+      ctx.beginPath(); ctx.arc(cx, cy, r * 0.2, 0, Math.PI * 2); ctx.fill();
+    } else if (d.openStyle === 'domeLift') {
+      ctx.translate(0, -p * 48);
+      ctx.rotate(-p * 0.08);
+      ctx.fillStyle = isAnim ? 'rgba(255, 45, 85, 0.72)' : 'rgba(235, 35, 65, 0.88)';
+      ctx.beginPath();
+      ctx.moveTo(d.x + 6, d.y + d.h - 4);
+      ctx.quadraticCurveTo(d.x + 16, d.y + 8, d.x + d.w * 0.5, d.y + 8);
+      ctx.quadraticCurveTo(d.x + d.w - 16, d.y + 8, d.x + d.w - 6, d.y + d.h - 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      roundRect(ctx, d.x + d.w * 0.35, d.y + 18, d.w * 0.3, 12, 5); ctx.fill();
+    } else if (d.openStyle === 'foldSlide') {
+      // Accordion bus-style folding door folds neatly to the left edge!
+      const remainW = Math.max(20, d.w * (1 - p * 0.89));
+      drawPanelSurface(d, d.x, d.y, remainW, d.h, p);
+    } else if (d.openStyle === 'liftUp') {
+      const flapH = Math.max(16, d.h * (1 - p * 0.86));
+      ctx.translate(0, -p * 14);
+      drawPanelSurface(d, d.x, d.y, d.w, flapH, p);
+    } else if (d.openStyle === 'dropDown') {
+      const flapH = Math.max(15, d.h * (1 - p * 0.85));
+      drawPanelSurface(d, d.x, d.y + (d.h - flapH) + p * 12, d.w, flapH, p);
+    } else if (d.openStyle === 'rearLeftSwing') {
+      const flapW = Math.max(18, d.w * (1 - p * 0.84));
+      drawPanelSurface(d, d.x - p * 16, d.y, flapW, d.h, p);
+    } else if (d.openStyle === 'rearRightSwing') {
+      const flapW = Math.max(18, d.w * (1 - p * 0.84));
+      drawPanelSurface(d, d.x + (d.w - flapW) + p * 6, d.y + p * 8, flapW, d.h, p);
+    } else if (d.openStyle === 'swingRight' || d.openStyle === 'dropRight') {
+      const flapW = Math.max(18, d.w * (1 - p * 0.84));
+      drawPanelSurface(d, d.x + (d.w - flapW), d.y, flapW, d.h, p);
+    } else if (d.openStyle === 'swingLeftSmall') {
+      const flapW = Math.max(14, d.w * (1 - p * 0.84));
+      drawPanelSurface(d, d.x - p * 6, d.y, flapW, d.h, p);
+    }
+
+    ctx.restore();
+
+    // Lock / Ready-to-Open Visual Cues (Pure icons & motion, no text!)
+    if (!st.opened) {
+      drawDoorHintOrLock(d, st, t);
+    }
+  }
+
+  function drawPanelSurface(d, px, py, pw, ph, p) {
+    ctx.fillStyle = d.color;
+    roundRect(ctx, px, py, pw, ph, 8);
+    ctx.fill();
+
+    // Red stripe continuity on closed/partially open doors
+    if (d.stripeY > 0 && py < d.stripeY + 20 && py + ph > d.stripeY) {
+      const sy = Math.max(py, d.stripeY - 6);
+      const sh = Math.min(py + ph - sy, 24);
+      if (sh > 0) {
+        ctx.fillStyle = '#e63946';
+        ctx.fillRect(px + 1, sy, Math.max(0, pw - 2), sh);
+      }
+    }
+
+    // Windows on specific doors
+    if ((d.id === 'd1' || d.id === 'd5' || d.id === 'd13' || d.id === 'd14') && pw > 24 && ph > 80) {
+      ctx.fillStyle = '#a8dadc';
+      roundRect(ctx, px + pw * 0.14, py + 16, pw * 0.72, Math.min(82, ph * 0.32), 6);
+      ctx.fill();
+    }
+    if (d.id === 'd6' && ph > 28) {
+      ctx.fillStyle = 'rgba(168, 218, 220, 0.85)';
+      roundRect(ctx, px + 10, py + 10, Math.max(8, pw - 20), Math.max(8, ph - 20), 6);
+      ctx.fill();
+      if (pw > 60 && ph > 50) drawCrossMark(ctx, px + pw * 0.5, py + ph * 0.5, 14, '#e63946');
+    }
+    if (d.id === 'd3' && pw > 20) {
+      ctx.fillStyle = '#6c757d';
+      for (let gy = py + 16; gy < py + ph - 16; gy += 16) {
+        roundRect(ctx, px + 8, gy, Math.max(6, pw - 16), 7, 2); ctx.fill();
+      }
+    }
+
+    // Door Handle
+    if (pw > 26 && ph > 26 && p < 0.85) {
+      ctx.fillStyle = '#6c757d';
+      const hx = d.dirX < 0 ? px + pw - 22 : px + 10;
+      const hy = py + ph * 0.52;
+      roundRect(ctx, hx, hy - 4, 14, 8, 3);
+      ctx.fill();
+    }
+
+    ctx.strokeStyle = '#9aa8b8';
+    ctx.lineWidth = 2.5;
+    roundRect(ctx, px, py, pw, ph, 8);
+    ctx.stroke();
+  }
+
+  function drawDoorHintOrLock(d, st, t) {
+    const cx = d.x + d.w * 0.5;
+    const cy = d.y + d.h * 0.5;
+
+    if (st.unlocked) {
+      // Glowing pulsing handle ring + directional arrow dots inviting drag!
+      const pulse = 0.5 + 0.5 * Math.sin(t * 4.2 + d.x * 0.02);
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 214, 10, ${0.45 + pulse * 0.45})`;
+      ctx.lineWidth = 3 + pulse * 2;
+      roundRect(ctx, d.x + 2, d.y + 2, d.w - 4, d.h - 4, 10);
+      ctx.stroke();
+
+      // Little glowing directional tug tab
+      const ax = cx + d.dirX * (8 + pulse * 6);
+      const ay = cy + d.dirY * (8 + pulse * 6);
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath(); ctx.arc(cx, cy, 11, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(cx, cy, 11, 0, Math.PI * 2); ctx.stroke();
+
+      // Arrow chevron inside circle
+      const ang = Math.atan2(d.dirY, d.dirX);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(ang);
+      ctx.strokeStyle = '#d9480f';
+      ctx.lineWidth = 2.8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-3, -4.5); ctx.lineTo(3.5, 0); ctx.lineTo(-3, 4.5);
+      ctx.stroke();
+      ctx.restore();
+
+      // Floating directional sparkle
+      ctx.fillStyle = `rgba(255, 240, 150, ${0.8 - pulse * 0.5})`;
+      ctx.beginPath(); ctx.arc(ax, ay, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    } else {
+      // Padlock icon (shakes gently if child taps a locked panel!)
+      const shakeX = st.lockShake > 0 ? Math.sin(st.lockShake * 32) * 6 : 0;
+      ctx.save();
+      ctx.translate(cx + shakeX, cy);
+      ctx.fillStyle = 'rgba(35, 45, 65, 0.55)';
+      ctx.beginPath(); ctx.arc(0, 0, 15, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#cfd8e3';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath(); ctx.arc(0, -3, 5.5, Math.PI, 0); ctx.stroke();
+      ctx.fillStyle = '#adb5bd';
+      roundRect(ctx, -7, -3, 14, 11, 2.5); ctx.fill();
+      ctx.fillStyle = '#495057';
+      ctx.beginPath(); ctx.arc(0, 2.5, 2, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // =========================================================
+  // Unlock Chain Logic & Particle Effects
+  // =========================================================
+  function completeDoorOpen(d) {
+    const st = doorStates[d.id];
+    if (st.opened) return;
+    st.opened = true;
+    st.progress = 1;
+    sfxDoorOpen();
+
+    // 1. Add to Door Collection Strip (Top Tray)
+    collectedDoors.push(d.id);
+    const slotIdx = collectedDoors.length - 1;
+    const targetSlotX = 48 + slotIdx * 87 + 37;
+    const targetSlotY = 668;
+    flyingParticles.push({
+      kind: 'doorBadge',
+      door: d,
+      x: d.x + d.w * 0.5,
+      y: d.y + d.h * 0.5,
+      tx: targetSlotX,
+      ty: targetSlotY,
+      t: 0,
+      dur: 0.55
+    });
+
+    // 2. Automatically send the first featured internal part to the Part Collection Strip,
+    //    while leaving the other 4 parts interactive inside (and tapping them collects them too!)
+    collectItem(d, 0);
+
+    // 3. Unlock Neighboring Doors (Chain Reaction!)
+    d.unlocks.forEach(nextId => {
+      const nst = doorStates[nextId];
+      if (nst && !nst.unlocked) {
+        const nd = DOORS.find(x => x.id === nextId);
+        unlockBeams.push({
+          sx: d.x + d.w * 0.5,
+          sy: d.y + d.h * 0.5,
+          tx: nd.x + nd.w * 0.5,
+          ty: nd.y + nd.h * 0.5,
+          targetId: nextId,
+          t: 0,
+          dur: 0.52
+        });
+      }
+    });
+  }
+
+  function collectItem(d, itemIdx) {
+    const item = d.items[itemIdx];
+    const st = doorStates[d.id];
+    st.itemPop[itemIdx] = 1;
+
+    if (collectedItemSet.has(item.id)) {
+      sfxItemCollect(itemIdx);
+      return;
+    }
+    collectedItemSet.add(item.id);
+    collectedItems.push(item);
+    sfxItemCollect(collectedItems.length);
+
+    const slotSpacing = 62;
+    const totalW = collectedItems.length * slotSpacing;
+    const visibleW = W - 76;
+    if (totalW > visibleW) {
+      targetItemScrollX = totalW - visibleW;
+    }
+
+    const destIdx = collectedItems.length - 1;
+    const destX = 48 + destIdx * slotSpacing - targetItemScrollX + 25;
+    const destY = 752;
+
+    flyingParticles.push({
+      kind: 'partIcon',
+      partKind: item.kind,
+      x: d.x + d.w * item.rx,
+      y: d.y + d.h * item.ry,
+      tx: Math.max(50, Math.min(W - 50, destX)),
+      ty: destY,
+      t: 0,
+      dur: 0.5
+    });
+  }
+
+  // =========================================================
+  // Bottom Two-Tier Collection Strips (Zero Text!)
+  //   Strip 1: Opened Doors Collection (14 picture thumbnails)
+  //   Strip 2: Discovered Internal Parts Collection (Up to 70 parts!)
+  // =========================================================
+  function drawCollectionTrays(t) {
+    // Tray Backdrop
+    const bg = ctx.createLinearGradient(0, 624, 0, H);
+    bg.addColorStop(0, '#1e293b');
+    bg.addColorStop(1, '#0f172a');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 624, W, H - 624);
+
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(0, 624, W, 3);
+
+    // --- Strip 1: 14 Opened Door Picture Slots (y: 634..704) ---
+    for (let i = 0; i < 14; i++) {
+      const sx = 34 + i * 87;
+      const sy = 635;
+      const sw = 78;
+      const sh = 66;
+      const doorId = collectedDoors[i];
+
+      ctx.fillStyle = doorId ? '#28364d' : 'rgba(255,255,255,0.05)';
+      roundRect(ctx, sx, sy, sw, sh, 10);
+      ctx.fill();
+      ctx.strokeStyle = doorId ? '#ffd166' : 'rgba(255,255,255,0.13)';
+      ctx.lineWidth = doorId ? 2.5 : 1.5;
+      roundRect(ctx, sx, sy, sw, sh, 10);
+      ctx.stroke();
+
+      if (doorId) {
+        const d = DOORS.find(x => x.id === doorId);
+        drawDoorMiniThumbnail(d, sx + sw * 0.5, sy + sh * 0.5, t);
+      } else {
+        // Silhouette dot placeholder
+        ctx.fillStyle = 'rgba(255,255,255,0.12)';
+        ctx.beginPath(); ctx.arc(sx + sw * 0.5, sy + sh * 0.5, 8, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    // --- Strip 2: Collected Internal Parts Belt (y: 712..790) ---
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+    roundRect(ctx, 28, 712, W - 56, 78, 12);
+    ctx.fill();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    roundRect(ctx, 28, 712, W - 56, 78, 12);
+    ctx.stroke();
+
+    ctx.save();
+    roundRect(ctx, 32, 714, W - 64, 74, 10);
+    ctx.clip();
+
+    const slotSpacing = 62;
+    const maxSlots = Math.max(20, collectedItems.length + 2);
+    for (let i = 0; i < maxSlots; i++) {
+      const ix = 44 + i * slotSpacing - itemScrollX;
+      if (ix < -60 || ix > W + 20) continue;
+      const iy = 721;
+      const item = collectedItems[i];
+
+      ctx.fillStyle = item ? '#1e3a5f' : 'rgba(255,255,255,0.04)';
+      roundRect(ctx, ix, iy, 54, 60, 10);
+      ctx.fill();
+
+      if (item) {
+        ctx.strokeStyle = '#7dd3fc';
+        ctx.lineWidth = 2;
+        roundRect(ctx, ix, iy, 54, 60, 10);
+        ctx.stroke();
+        drawPartGraphic(ctx, item.kind, ix + 27, iy + 30, 38, t, currentStage >= 2);
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawDoorMiniThumbnail(d, cx, cy, t) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    // Mini door frame + primary part inside
+    ctx.fillStyle = d.color;
+    roundRect(ctx, -28, -22, 22, 44, 4); ctx.fill();
+    if (d.stripeY > 0) {
+      ctx.fillStyle = '#e63946';
+      ctx.fillRect(-28, -2, 22, 7);
+    }
+    ctx.fillStyle = '#1e293b';
+    roundRect(ctx, -4, -22, 32, 44, 4); ctx.fill();
+    drawPartGraphic(ctx, d.items[0].kind, 12, 0, 28, t, currentStage >= 2);
+    ctx.restore();
+  }
+
+  // =========================================================
+  // Top-Right Picture Buttons (Sound & Replay - Zero Text!)
+  // =========================================================
+  const BTN_SOUND = { x: 1152, y: 18, r: 24 };
+  const BTN_RESET = { x: 1214, y: 18, r: 24 };
+
+  function drawTopButtons() {
+    // Sound Toggle Icon
+    ctx.save();
+    ctx.translate(BTN_SOUND.x + BTN_SOUND.r, BTN_SOUND.y + BTN_SOUND.r);
+    ctx.fillStyle = 'rgba(20, 30, 48, 0.55)';
+    ctx.beginPath(); ctx.arc(0, 0, BTN_SOUND.r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 0, BTN_SOUND.r, 0, Math.PI * 2); ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(-10, -5); ctx.lineTo(-4, -5); ctx.lineTo(3, -11); ctx.lineTo(3, 11); ctx.lineTo(-4, 5); ctx.lineTo(-10, 5);
+    ctx.closePath(); ctx.fill();
+    if (soundEnabled) {
+      ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(4, 0, 6, -0.7, 0.7); ctx.stroke();
+      ctx.beginPath(); ctx.arc(4, 0, 10.5, -0.7, 0.7); ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#ff4d6d'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(-11, -11); ctx.lineTo(11, 11); ctx.stroke();
+    }
+    ctx.restore();
+
+    // Replay Circular Arrow Icon
+    ctx.save();
+    ctx.translate(BTN_RESET.x + BTN_RESET.r, BTN_RESET.y + BTN_RESET.r);
+    ctx.fillStyle = 'rgba(20, 30, 48, 0.55)';
+    ctx.beginPath(); ctx.arc(0, 0, BTN_RESET.r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 0, BTN_RESET.r, 0, Math.PI * 2); ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(0, 0, 10, 0.4, Math.PI * 1.85); ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.moveTo(7, -11); ctx.lineTo(13, -3); ctx.lineTo(3, -3); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  // =========================================================
+  // Effects Rendering (Unlock Beams, Flying Collections, Confetti)
+  // =========================================================
+  function updateAndDrawEffects(dt, t) {
+    // Unlock Chain Beams
+    for (let i = unlockBeams.length - 1; i >= 0; i--) {
+      const b = unlockBeams[i];
+      b.t += dt;
+      const u = Math.min(1, b.t / b.dur);
+      const cx = lerp(b.sx, b.tx, u);
+      const cy = lerp(b.sy, b.ty, u) - Math.sin(u * Math.PI) * 55;
+
+      ctx.strokeStyle = 'rgba(255, 224, 102, 0.65)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(b.sx, b.sy);
+      ctx.quadraticCurveTo((b.sx + b.tx) * 0.5, Math.min(b.sy, b.ty) - 65, cx, cy);
+      ctx.stroke();
+
+      ctx.fillStyle = '#fff3b0';
+      ctx.beginPath(); ctx.arc(cx, cy, 9, 0, Math.PI * 2); ctx.fill();
+
+      if (u >= 1) {
+        const targetState = doorStates[b.targetId];
+        if (targetState && !targetState.unlocked) {
+          targetState.unlocked = true;
+          sfxUnlockChain();
+        }
+        unlockBeams.splice(i, 1);
+      }
+    }
+
+    // Flying Badges & Parts to Collection Strips
+    for (let i = flyingParticles.length - 1; i >= 0; i--) {
+      const fp = flyingParticles[i];
+      fp.t += dt;
+      const u = Math.min(1, fp.t / fp.dur);
+      const ease = 1 - Math.pow(1 - u, 3);
+      const px = lerp(fp.x, fp.tx, ease);
+      const py = lerp(fp.y, fp.ty, ease) - Math.sin(u * Math.PI) * 70;
+
+      ctx.save();
+      ctx.translate(px, py);
+      const sc = 1 + Math.sin(u * Math.PI) * 0.35;
+      ctx.scale(sc, sc);
+      ctx.fillStyle = 'rgba(255, 230, 100, 0.45)';
+      ctx.beginPath(); ctx.arc(0, 0, 24, 0, Math.PI * 2); ctx.fill();
+      if (fp.kind === 'partIcon') {
+        drawPartGraphic(ctx, fp.partKind, 0, 0, 36, t, true);
+      } else if (fp.kind === 'doorBadge') {
+        drawDoorMiniThumbnail(fp.door, 0, 0, t);
+      }
+      ctx.restore();
+
+      if (u >= 1) flyingParticles.splice(i, 1);
+    }
+
+    // Finale Star Confetti
+    for (let i = confetti.length - 1; i >= 0; i--) {
+      const cf = confetti[i];
+      cf.life -= dt;
+      cf.vy += 240 * dt;
+      cf.x += cf.vx * dt;
+      cf.y += cf.vy * dt;
+      cf.rot += cf.vrot * dt;
+
+      ctx.save();
+      ctx.translate(cf.x, cf.y);
+      ctx.rotate(cf.rot);
+      ctx.fillStyle = cf.col;
+      roundRect(ctx, -cf.size * 0.5, -cf.size * 0.35, cf.size, cf.size * 0.7, 2);
+      ctx.fill();
+      ctx.restore();
+
+      if (cf.life <= 0 || cf.y > 635) confetti.splice(i, 1);
+    }
+
+    // Decay timers
+    Object.values(doorStates).forEach(st => {
+      if (st.lockShake > 0) st.lockShake = Math.max(0, st.lockShake - dt * 2.4);
+      for (let k = 0; k < st.itemPop.length; k++) {
+        if (st.itemPop[k] > 0) st.itemPop[k] = Math.max(0, st.itemPop[k] - dt * 3.2);
+      }
+    });
+    Object.keys(propAnimations).forEach(k => {
+      if (propAnimations[k] > 0) propAnimations[k] = Math.max(0, propAnimations[k] - dt * 2.5);
+    });
+
+    if (jumpTimer > 0) {
+      jumpTimer = Math.max(0, jumpTimer - dt);
+      jumpPhase += dt;
+    }
+
+    itemScrollX = lerp(itemScrollX, targetItemScrollX, Math.min(1, dt * 10));
+  }
+
+  // =========================================================
+  // Touch / Drag / Tap Input Handling
+  // =========================================================
+  function toGameCoords(e) {
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left - offsetX) / scale;
+    const y = (e.clientY - rect.top - offsetY) / scale;
+    return { x, y };
+  }
+
+  function hitCircle(px, py, cx, cy, r) {
+    const dx = px - cx;
+    const dy = py - cy;
+    return dx * dx + dy * dy <= r * r;
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    ensureAudio();
+    const p = toGameCoords(e);
+
+    // 1. Top Buttons
+    if (hitCircle(p.x, p.y, BTN_SOUND.x + BTN_SOUND.r, BTN_SOUND.y + BTN_SOUND.r, BTN_SOUND.r + 6)) {
+      soundEnabled = !soundEnabled;
+      if (soundEnabled) sfxPropBounce();
+      return;
+    }
+    if (hitCircle(p.x, p.y, BTN_RESET.x + BTN_RESET.r, BTN_RESET.y + BTN_RESET.r, BTN_RESET.r + 6)) {
+      sfxStageChange();
+      initGame();
+      return;
+    }
+
+    // 2. Bottom Parts Collection Horizontal Drag Scroll
+    if (p.y >= 710 && p.y <= 795) {
+      isScrollingItems = true;
+      scrollStartX = p.x;
+      scrollOriginX = targetItemScrollX;
+      return;
+    }
+
+    // 3. Tapping Door Thumbnails in Top Collection Strip highlights that door & bounces parts
+    if (p.y >= 632 && p.y <= 706) {
+      const idx = Math.floor((p.x - 34) / 87);
+      if (idx >= 0 && idx < collectedDoors.length) {
+        const dId = collectedDoors[idx];
+        const st = doorStates[dId];
+        if (st) {
+          st.itemPop = [1, 1, 1, 1, 1];
+          sfxPropBounce();
+        }
+      }
+      return;
+    }
+
+    // 4. Tapping Detailed Parts inside Already-Opened Doors!
+    for (let i = DOORS.length - 1; i >= 0; i--) {
+      const d = DOORS[i];
+      const st = doorStates[d.id];
+      if (st.opened && p.x >= d.x && p.x <= d.x + d.w && p.y >= d.y && p.y <= d.y + d.h) {
+        let bestIdx = -1;
+        let bestDist = 44;
+        d.items.forEach((it, idx) => {
+          const ix = d.x + d.w * it.rx;
+          const iy = d.y + d.h * it.ry;
+          const dist = Math.hypot(p.x - ix, p.y - iy);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = idx;
+          }
+        });
+        if (bestIdx >= 0) {
+          collectItem(d, bestIdx);
+          if (currentStage === 3) {
+            jumpTimer = Math.max(jumpTimer, 1.4);
+          }
+          return;
+        }
+      }
+    }
+
+    // 5. Dragging or Tapping Closed / Partially-Open Ambulance Doors
+    for (let i = DOORS.length - 1; i >= 0; i--) {
+      const d = DOORS[i];
+      const st = doorStates[d.id];
+      if (!st.opened && p.x >= d.x - 10 && p.x <= d.x + d.w + 10 && p.y >= d.y - 10 && p.y <= d.y + d.h + 10) {
+        if (!st.unlocked) {
+          // Shake padlock & send hint sparkle from nearest unlocked closed door
+          st.lockShake = 1;
+          sfxLocked();
+          return;
+        }
+        activeDrag = {
+          pointerId: e.pointerId,
+          door: d,
+          startX: p.x,
+          startY: p.y,
+          startProg: st.progress,
+          maxDist: 0,
+          lastTickProg: st.progress
+        };
+        return;
+      }
+    }
+
+    // 6. If all 14 doors are open, tapping the ambulance makes it jump with happy siren!
+    if (currentStage === 3 && p.x >= 120 && p.x <= 1165 && p.y >= 110 && p.y <= 580) {
+      jumpTimer = 2.6;
+      sfxHappySirenAndJump();
+      spawnConfetti(35);
+      return;
+    }
+
+    // 7. Interactive Parking Lot Props (Cones, Trees, Hydrant, Station, Vending)
+    for (let i = PARKING_PROPS.length - 1; i >= 0; i--) {
+      const pr = PARKING_PROPS[i];
+      if (p.x >= pr.x && p.x <= pr.x + pr.w && p.y >= pr.y && p.y <= pr.y + pr.h) {
+        propAnimations[pr.id] = 1;
+        sfxPropBounce();
+        return;
+      }
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    e.preventDefault();
+    const p = toGameCoords(e);
+
+    if (isScrollingItems) {
+      const dx = p.x - scrollStartX;
+      const maxScroll = Math.max(0, collectedItems.length * 62 - (W - 96));
+      targetItemScrollX = Math.max(0, Math.min(maxScroll, scrollOriginX - dx));
+      return;
+    }
+
+    if (!activeDrag || activeDrag.pointerId !== e.pointerId) return;
+    const d = activeDrag.door;
+    const st = doorStates[d.id];
+    const dx = p.x - activeDrag.startX;
+    const dy = p.y - activeDrag.startY;
+    const dist = Math.hypot(dx, dy);
+    activeDrag.maxDist = Math.max(activeDrag.maxDist, dist);
+
+    // Project drag onto door's natural opening vector + generous child-friendly omni-assist
+    const dirLen = Math.hypot(d.dirX, d.dirY) || 1;
+    const proj = (dx * d.dirX + dy * d.dirY) / dirLen;
+    const dragSpan = Math.min(110, Math.max(58, Math.min(d.w, d.h) * 0.7));
+    const delta = (Math.max(0, proj) + dist * 0.38) / dragSpan;
+
+    st.progress = Math.max(0, Math.min(1, activeDrag.startProg + delta));
+
+    if (Math.abs(st.progress - activeDrag.lastTickProg) >= 0.18) {
+      activeDrag.lastTickProg = st.progress;
+      sfxDragTick(st.progress);
+    }
+
+    if (st.progress >= 0.96) {
+      completeDoorOpen(d);
+      activeDrag = null;
+    }
+  }, { passive: false });
+
+  function endPointer(e) {
+    isScrollingItems = false;
+    if (!activeDrag || activeDrag.pointerId !== e.pointerId) return;
+    const d = activeDrag.door;
+    const st = doorStates[d.id];
+
+    // Tap assist for 5-year-olds: tapping peeks open 45%, second tap or >38% drag snaps wide open!
+    if (activeDrag.maxDist < 14) {
+      if (st.progress < 0.4) {
+        st.progress = 0.48;
+        sfxDragTick(0.5);
+      } else {
+        completeDoorOpen(d);
+      }
+    } else if (st.progress >= 0.38) {
+      completeDoorOpen(d);
+    } else {
+      st.progress = Math.max(0, st.progress * 0.5);
+    }
+    activeDrag = null;
+  }
+
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+
+  // =========================================================
+  // Main Animation Loop
+  // =========================================================
+  let lastTS = performance.now();
+
+  function frame(ts) {
+    const dt = Math.min(0.05, (ts - lastTS) / 1000);
+    lastTS = ts;
+    globalTime += dt;
+
+    updateStages(dt);
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, canvas.width / dpr, canvas.height / dpr);
+
+    ctx.translate(offsetX, offsetY);
+    ctx.scale(scale, scale);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, W, H);
+    ctx.clip();
+
+    drawSkyAndParking(globalTime);
+    drawAmbulance(globalTime);
+    drawForegroundCones();
+    drawCollectionTrays(globalTime);
+    updateAndDrawEffects(dt, globalTime);
+    drawTopButtons();
+
+    ctx.restore();
+    ctx.restore();
+
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
