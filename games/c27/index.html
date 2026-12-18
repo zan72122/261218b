@@ -1,0 +1,3491 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>🛗✨</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #fdf6ec;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  // =========================================================================
+  // 1. CANVAS & VIRTUAL VIEWPORT (1280 x 860 Landscape)
+  // =========================================================================
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const VW = 1280;
+  const VH = 860;
+
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let dpr = 1;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    viewScale = Math.min(w / VW, h / VH);
+    viewOffsetX = (w - VW * viewScale) * 0.5;
+    viewOffsetY = (h - VH * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 100));
+  resize();
+
+  function toVirtual(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  // =========================================================================
+  // 2. PROCEDURAL WEBAUDIO SYNTHESIZER
+  // =========================================================================
+  const SFX = (() => {
+    let ac = null;
+    let muted = false;
+
+    function ensure() {
+      if (!ac) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) ac = new AudioCtx();
+      }
+      if (ac && ac.state === 'suspended') {
+        ac.resume().catch(() => {});
+      }
+      return ac && !muted;
+    }
+
+    function tone(freq, type, dur, vol = 0.15, delay = 0, endFreq = null) {
+      if (!ensure()) return;
+      const t0 = ac.currentTime + delay;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(22, freq), t0);
+      if (endFreq !== null) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(22, endFreq), t0 + dur);
+      }
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(vol, t0 + Math.min(0.02, dur * 0.25));
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+    }
+
+    function noiseBurst(dur, vol = 0.12, delay = 0, filterFreq = 1700) {
+      if (!ensure()) return;
+      const t0 = ac.currentTime + delay;
+      const len = Math.floor(ac.sampleRate * dur);
+      const buf = ac.createBuffer(1, len, ac.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.4));
+      }
+      const src = ac.createBufferSource();
+      src.buffer = buf;
+      const biq = ac.createBiquadFilter();
+      biq.type = 'bandpass';
+      biq.frequency.value = filterFreq;
+      biq.Q.value = 1.2;
+      const gain = ac.createGain();
+      gain.gain.setValueAtTime(vol, t0);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      src.connect(biq);
+      biq.connect(gain);
+      gain.connect(ac.destination);
+      src.start(t0);
+    }
+
+    return {
+      unlock() { ensure(); },
+      toggleMute() {
+        ensure();
+        muted = !muted;
+        if (!muted) tone(660, 'sine', 0.12, 0.16, 0, 880);
+      },
+      isMuted() { return muted; },
+      pickup(weight) {
+        const base = Math.max(170, 620 - weight * 6);
+        tone(base, 'sine', 0.13, 0.18, 0, base * 1.45);
+      },
+      putBack() {
+        tone(340, 'triangle', 0.12, 0.12, 0, 245);
+      },
+      board(weight, ratio) {
+        const low = Math.max(58, 195 - weight * 1.9);
+        tone(low, 'triangle', 0.25, 0.28, 0, low * 0.58);
+        tone(210 + ratio * 180, 'sine', 0.2, 0.13, 0.04, 140 + ratio * 120);
+        if (ratio > 0.45) {
+          this.creak(Math.min(1.3, ratio));
+        }
+      },
+      creak(intensity = 0.8) {
+        if (!ensure()) return;
+        const steps = intensity > 0.85 ? 4 : 3;
+        for (let i = 0; i < steps; i++) {
+          const f = 125 + intensity * 95 + (i % 2) * 42;
+          tone(f, 'sawtooth', 0.055, 0.06 * intensity, i * 0.055, f * 0.85);
+        }
+      },
+      benchSit() {
+        tone(440, 'sine', 0.11, 0.15, 0, 554);
+        tone(554, 'sine', 0.14, 0.13, 0.07, 659);
+      },
+      benchFull() {
+        tone(210, 'square', 0.09, 0.09, 0, 190);
+        tone(180, 'square', 0.11, 0.09, 0.1, 160);
+      },
+      doorPress() {
+        tone(520, 'sine', 0.09, 0.18, 0, 680);
+        noiseBurst(0.32, 0.07, 0.04, 900);
+        for (let i = 0; i < 6; i++) {
+          tone(240 + i * 35, 'triangle', 0.07, 0.11, 0.1 + i * 0.075);
+        }
+      },
+      normalClear() {
+        tone(659.25, 'sine', 0.35, 0.22, 0);
+        tone(523.25, 'sine', 0.48, 0.22, 0.24);
+        tone(1318.5, 'triangle', 0.25, 0.08, 0);
+      },
+      giriFanfare() {
+        const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+        notes.forEach((n, idx) => {
+          tone(n, 'triangle', 0.28, 0.2, idx * 0.085);
+          tone(n * 0.5, 'sine', 0.3, 0.14, idx * 0.085);
+        });
+        tone(1567.98, 'sine', 0.55, 0.18, 0.45);
+      },
+      fireworkPop() {
+        noiseBurst(0.18, 0.14, 0, 2100);
+        tone(780 + Math.random() * 500, 'sine', 0.16, 0.1, 0.02, 1500);
+      },
+      shutter() {
+        noiseBurst(0.08, 0.2, 0, 3200);
+        tone(1200, 'sine', 0.05, 0.12, 0.03, 1800);
+      },
+      starDing(idx = 0) {
+        const scale = [880, 987.77, 1108.73, 1318.5, 1479.98, 1760];
+        const f = scale[idx % scale.length];
+        tone(f, 'sine', 0.28, 0.17, 0, f * 1.02);
+        tone(f * 2, 'triangle', 0.18, 0.08, 0.02);
+      },
+      buzzerTumble() {
+        tone(145, 'sawtooth', 0.22, 0.18, 0, 138);
+        tone(138, 'sawtooth', 0.28, 0.18, 0.24, 125);
+        tone(880, 'sine', 0.42, 0.16, 0.35, 220);
+        tone(240, 'triangle', 0.25, 0.18, 0.55, 540);
+        [660, 740, 660, 820].forEach((f, i) => {
+          tone(f, 'sine', 0.09, 0.11, 0.8 + i * 0.09, f * 1.12);
+        });
+      },
+      elevatorRise() {
+        tone(190, 'sine', 0.55, 0.13, 0, 470);
+      }
+    };
+  })();
+
+  // =========================================================================
+  // 3. PASSENGER & HUGE CARGO CATALOG (15 Types, Clear Visual Weight Tiers)
+  // =========================================================================
+  const PASSENGER_TYPES = [
+    { id: 'kid_balloon',     weight: 10, bodyScale: 0.76, strain: 0, stages: [0, 1],    skin: '#ffd7ba', outfit: '#ffca3a', hair: '#5a3825' },
+    { id: 'lady_flowers',    weight: 14, bodyScale: 0.90, strain: 0, stages: [0, 1],    skin: '#ffe0c8', outfit: '#56cfe1', hair: '#6b3e26' },
+    { id: 'kid_teddy',       weight: 18, bodyScale: 0.82, strain: 0, stages: [0, 1],    skin: '#ffd6be', outfit: '#ff7597', hair: '#3b2820' },
+    { id: 'chef_cake',       weight: 21, bodyScale: 0.94, strain: 0, stages: [0, 1],    skin: '#ffe2c6', outfit: '#ffffff', hair: '#7c4d2b' },
+    { id: 'grandma_melon',   weight: 25, bodyScale: 0.90, strain: 1, stages: [0, 1, 2], skin: '#f9d5b8', outfit: '#b79ced', hair: '#dcd9e2' },
+    { id: 'shopper_rice1',   weight: 29, bodyScale: 0.98, strain: 1, stages: [1, 2, 3], skin: '#f4c49c', outfit: '#4ea8de', hair: '#2c221e' },
+    { id: 'walker_dog',      weight: 33, bodyScale: 0.95, strain: 0, stages: [1, 2, 3], skin: '#ffd9be', outfit: '#ff9f1c', hair: '#4a3222' },
+    { id: 'gardener_palm',   weight: 36, bodyScale: 0.98, strain: 1, stages: [1, 2],    skin: '#f1c29b', outfit: '#52b788', hair: '#432e21' },
+    { id: 'delivery_cart',   weight: 40, bodyScale: 1.02, strain: 1, stages: [1, 2, 3], skin: '#f3c59e', outfit: '#3a86ff', hair: '#272424' },
+    { id: 'keeper_aquarium', weight: 44, bodyScale: 1.04, strain: 2, stages: [1, 2, 3], skin: '#fcd5b5', outfit: '#2ec4b6', hair: '#3d2c2e' },
+    { id: 'musician_tuba',   weight: 47, bodyScale: 1.08, strain: 2, stages: [2, 3],    skin: '#f7c9a6', outfit: '#e63946', hair: '#2f2523' },
+    { id: 'mover_sofa',      weight: 51, bodyScale: 1.10, strain: 2, stages: [2, 3],    skin: '#f1be96', outfit: '#7209b7', hair: '#2c2018' },
+    { id: 'grocer_rice3',    weight: 54, bodyScale: 1.16, strain: 2, stages: [2, 3],    skin: '#eeb88d', outfit: '#3d5a80', hair: '#1f1a18' },
+    { id: 'mover_fridge',    weight: 58, bodyScale: 1.18, strain: 2, stages: [2, 3],    skin: '#f0be95', outfit: '#43aa8b', hair: '#2a211b' },
+    { id: 'mover_piano',     weight: 63, bodyScale: 1.22, strain: 2, stages: [2, 3],    skin: '#eab489', outfit: '#495057', hair: '#1e1918' }
+  ];
+
+  // =========================================================================
+  // 4. REDESIGNED LAYOUT GEOMETRY (Wide Queue, Bright Wide Cabin, Slim Strip)
+  // =========================================================================
+  const BASE_LIMIT = 100;
+  const MAX_SKIPS = 3;
+  const QUEUE_VISIBLE = 6;
+
+  // Wide, crystal-bright elevator in the center-upper hall so sunk springs & boarded crew are super clear
+  const ELEV = {
+    cx: 625,
+    baseTopY: 112,
+    cabinW: 408,
+    cabinH: 258,
+    shaftTop: 72,
+    shaftBottom: 512,
+    maxSink: 118
+  };
+
+  // Waiting Bench on the Left (above foreground queue)
+  const BENCH = {
+    x: 34,
+    y: 356,
+    w: 334,
+    h: 116,
+    cushions: [
+      { x: 94,  y: 432 },
+      { x: 201, y: 432 },
+      { x: 308, y: 432 }
+    ]
+  };
+
+  // Big Tactile Door-Close Button on the Right of the Elevator
+  const CLOSE_BTN = {
+    x: 960,
+    y: 348,
+    r: 62
+  };
+
+  // Foreground Full-Width Queue Promenade (Passengers stand HUGE across the screen!)
+  const QUEUE_SLOTS = [
+    { x: 162,  y: 716, scale: 1.28 }, // Front Passenger on Golden Star Mat!
+    { x: 388,  y: 718, scale: 1.16 },
+    { x: 604,  y: 718, scale: 1.13 },
+    { x: 814,  y: 718, scale: 1.10 },
+    { x: 1018, y: 718, scale: 1.07 },
+    { x: 1208, y: 718, scale: 1.04 }
+  ];
+
+  // Mute Button (Top-Left)
+  const MUTE_BTN = { x: 42, y: 38, r: 24 };
+
+  // Slim, Bright Bottom Photo Collection Strip (110px tall, bright cream & gold)
+  const GALLERY = {
+    y: 750,
+    h: 110,
+    cardW: 132,
+    cardH: 98,
+    cardPitch: 142,
+    scrollX: 0,
+    targetScrollX: 0,
+    isDragging: false,
+    dragStartX: 0,
+    scrollStartX: 0,
+    moved: false
+  };
+
+  // =========================================================================
+  // 5. GAME STATE
+  // =========================================================================
+  let timeSec = 0;
+  let stageIndex = 0;         // 0: Morning, 1: Noon, 2: Evening, 3: Night Final
+  let ridesInStage = 0;       // 2 rides per stage -> visible full-scene sky & light shift every ride!
+  let skyBlend = 0;           // Continuous 0..3.5 scene lighting blend
+  let dayLoops = 0;
+
+  let giriStreak = 0;         // Consecutive Giri-Giri successes -> visibly tighter springs
+  let effectiveLimit = BASE_LIMIT;
+
+  let queue = [];
+  let cabinCrew = [];
+  let benchSeats = [null, null, null];
+  let loungeCrowd = [];
+
+  let goldenStars = [];       // Big golden stars in bright top-right ribbon
+  let photos = [];            // Big wide photos in bright slim bottom shelf
+  let zoomedPhoto = null;
+
+  let currentWeight = 0;
+  let sinkPx = 0;
+  let targetSinkPx = 0;
+  let sinkVel = 0;
+  let doorCloseRatio = 0;
+  let cabinLiftY = 0;
+  let flashAlpha = 0;
+
+  let creakSymbols = [];
+  let creakTimer = 0;
+  let ambientCreakAudioTimer = 0;
+
+  let phase = 'PLAY'; // 'PLAY' | 'JUDGING' | 'POSE_SNAP' | 'ASCENDING' | 'BUZZER_TUMBLE'
+  let phaseTimer = 0;
+  let judgeOutcome = 'NORMAL';
+  let flyingPolaroid = null;
+
+  let dragPassenger = null;
+  let dragX = 0;
+  let dragY = 0;
+  let hasEverDragged = false;
+  let idleHintTimer = 0;
+  let benchRejectShake = 0;
+  let emptyBtnBounce = 0;
+
+  let particles = [];
+  let fireworks = [];
+  let nextPassengerUid = 1;
+
+  // =========================================================================
+  // 6. QUEUE & LOAD LOGIC
+  // =========================================================================
+  function calcEffectiveLimit(streak) {
+    if (streak <= 0) return 100;
+    if (streak === 1) return 86;
+    if (streak === 2) return 78;
+    return 73;
+  }
+
+  function pickTypeForStage(stg) {
+    let pool;
+    if (stg === 0) {
+      pool = PASSENGER_TYPES.filter(t => t.weight <= 25);
+    } else if (stg === 1) {
+      pool = PASSENGER_TYPES.filter(t => t.weight >= 18 && t.weight <= 44);
+    } else if (stg === 2) {
+      pool = PASSENGER_TYPES.filter(t => t.weight >= 29 && t.weight <= 63);
+    } else {
+      pool = PASSENGER_TYPES.filter(t => t.weight >= 33 && t.weight <= 63);
+      const heavies = PASSENGER_TYPES.filter(t => t.weight >= 40);
+      if (Math.random() < 0.72) pool = heavies;
+    }
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
+  function makePassenger(type, startX = 1380) {
+    return {
+      uid: nextPassengerUid++,
+      type,
+      x: startX,
+      y: 718,
+      scale: 1.04,
+      targetX: startX,
+      targetY: 718,
+      targetScale: 1.04,
+      cabinX: 0,
+      cabinY: 0,
+      targetCabinX: 0,
+      targetCabinY: 0,
+      bobPhase: Math.random() * Math.PI * 2,
+      tumbleAngle: 0,
+      hopAnim: 0
+    };
+  }
+
+  function updateQueueTargets() {
+    for (let i = 0; i < queue.length; i++) {
+      if (i < QUEUE_SLOTS.length) {
+        queue[i].targetX = QUEUE_SLOTS[i].x;
+        queue[i].targetY = QUEUE_SLOTS[i].y;
+        queue[i].targetScale = QUEUE_SLOTS[i].scale;
+      } else {
+        queue[i].targetX = 1350 + (i - QUEUE_SLOTS.length) * 165;
+        queue[i].targetY = 718;
+        queue[i].targetScale = 1.0;
+      }
+    }
+  }
+
+  function refillQueue(initial = false) {
+    effectiveLimit = calcEffectiveLimit(giriStreak);
+    while (queue.length < QUEUE_VISIBLE + 2) {
+      let chosen = pickTypeForStage(stageIndex);
+
+      // Solvability guard so massive Evening/Night cargo always has playable combinations
+      if (queue.length >= 2) {
+        const prev1 = queue[queue.length - 1].type.weight;
+        const prev2 = queue[queue.length - 2].type.weight;
+        if (prev1 + prev2 > effectiveLimit && prev1 > effectiveLimit * 0.62 && prev2 > effectiveLimit * 0.62) {
+          const bridgePool = PASSENGER_TYPES.filter(t =>
+            t.weight >= (stageIndex >= 2 ? 25 : 14) &&
+            t.weight <= Math.max(33, effectiveLimit - Math.min(prev1, prev2) - 2)
+          );
+          if (bridgePool.length > 0) {
+            chosen = bridgePool[Math.floor(Math.random() * bridgePool.length)];
+          }
+        }
+      }
+
+      const idx = queue.length;
+      const p = makePassenger(chosen, 1380 + idx * 160);
+      queue.push(p);
+      updateQueueTargets();
+      if (initial) {
+        p.x = p.targetX;
+        p.y = p.targetY;
+        p.scale = p.targetScale;
+      }
+    }
+  }
+
+  function recalcElevatorLoad() {
+    effectiveLimit = calcEffectiveLimit(giriStreak);
+    currentWeight = cabinCrew.reduce((sum, p) => sum + p.type.weight, 0);
+    const ratio = currentWeight / effectiveLimit;
+    // Dramatic, unmistakable sinking distance!
+    const streakPreSink = giriStreak * 8;
+    targetSinkPx = Math.min(132, streakPreSink + Math.pow(ratio, 1.05) * 102);
+  }
+
+  function arrangeCabinCrew() {
+    const n = cabinCrew.length;
+    if (n === 0) return;
+    // Spread passengers cleanly side-by-side across the wide 408px bright cabin!
+    const maxSpan = Math.min(300, (n - 1) * 92);
+    for (let i = 0; i < n; i++) {
+      const tx = n === 1 ? 0 : -maxSpan * 0.5 + (i / (n - 1)) * maxSpan;
+      const ty = (n >= 4 && i % 2 === 1) ? -12 : 4;
+      cabinCrew[i].targetCabinX = tx;
+      cabinCrew[i].targetCabinY = ty;
+    }
+  }
+
+  function spawnCreakSymbol(intensity) {
+    const cabinTop = ELEV.baseTopY + sinkPx;
+    const cabinBot = cabinTop + ELEV.cabinH;
+    const spots = [
+      { x: ELEV.cx - ELEV.cabinW * 0.5 - 24, y: cabinTop + 110, side: -1, kind: 'wave' },
+      { x: ELEV.cx + ELEV.cabinW * 0.5 + 24, y: cabinTop + 130, side: 1,  kind: 'wave' },
+      { x: ELEV.cx - 135, y: cabinBot + 28, side: -1, kind: 'zigzag' },
+      { x: ELEV.cx + 135, y: cabinBot + 28, side: 1,  kind: 'zigzag' },
+      { x: ELEV.cx - 65,  y: cabinTop - 20, side: -1, kind: 'cable' },
+      { x: ELEV.cx + 65,  y: cabinTop - 20, side: 1,  kind: 'cable' }
+    ];
+    const s = spots[Math.floor(Math.random() * spots.length)];
+    creakSymbols.push({
+      x: s.x + (Math.random() - 0.5) * 18,
+      y: s.y + (Math.random() - 0.5) * 14,
+      side: s.side,
+      kind: s.kind,
+      scale: 0.85 + intensity * 0.6,
+      life: 0,
+      maxLife: 0.7 + Math.random() * 0.25
+    });
+  }
+
+  function spawnConfettiBurst(cx, cy, count, goldOnly = false) {
+    const palette = goldOnly
+      ? ['#ffd700', '#ffea70', '#ffb703', '#fff6cc', '#fca311']
+      : ['#ff595e', '#ffca3a', '#8ac926', '#1982c4', '#ff7597', '#ffd700'];
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 120 + Math.random() * 350;
+      particles.push({
+        kind: Math.random() < 0.48 ? 'star' : 'confetti',
+        x: cx,
+        y: cy,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 130,
+        gravity: 390,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 10,
+        size: 8 + Math.random() * 9,
+        color: palette[Math.floor(Math.random() * palette.length)],
+        life: 0,
+        maxLife: 1.1 + Math.random() * 0.8
+      });
+    }
+  }
+
+  function launchFirework(x, targetY) {
+    const colors = ['#ffd700', '#ff5d8f', '#4cc9f0', '#ffbe0b', '#80ed99', '#ff9f1c'];
+    fireworks.push({
+      x,
+      y: 540,
+      targetY,
+      vy: -680 - Math.random() * 140,
+      color: colors[Math.floor(Math.random() * colors.length)]
+    });
+  }
+
+  function spawnPuffClouds(cx, cy, count = 12) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * 110;
+      particles.push({
+        kind: 'puff',
+        x: cx + Math.cos(a) * r,
+        y: cy + Math.sin(a) * r * 0.45,
+        vx: Math.cos(a) * (40 + Math.random() * 75),
+        vy: -35 - Math.random() * 60,
+        gravity: -15,
+        rot: 0,
+        vrot: 0,
+        size: 20 + Math.random() * 24,
+        color: '#fffdf9',
+        life: 0,
+        maxLife: 0.72 + Math.random() * 0.38
+      });
+    }
+  }
+
+  function awardGoldenStars(count) {
+    for (let i = 0; i < count; i++) {
+      const idx = goldenStars.length;
+      const col = idx % 8;
+      const row = Math.floor(idx / 8);
+      const destX = 1228 - col * 46;
+      const destY = 38 + row * 42;
+      goldenStars.push({
+        x: ELEV.cx + (Math.random() - 0.5) * 90,
+        y: ELEV.baseTopY + 110,
+        destX,
+        destY,
+        t: -i * 0.18,
+        landed: false,
+        pulse: 0,
+        rot: 0
+      });
+    }
+  }
+
+  // =========================================================================
+  // 7. WIDE BRIGHT SNAPSHOT PHOTO GENERATOR (Big crisp photos in slim shelf)
+  // =========================================================================
+  function captureRideSnapshot(isGold) {
+    const pw = 152;
+    const ph = 112;
+    const off = document.createElement('canvas');
+    off.width = pw * 2;
+    off.height = ph * 2;
+    const octx = off.getContext('2d');
+    octx.scale(2, 2);
+
+    // Bright frame
+    const grad = octx.createLinearGradient(0, 0, pw, ph);
+    if (isGold) {
+      grad.addColorStop(0, '#fff9c4');
+      grad.addColorStop(0.5, '#ffd54f');
+      grad.addColorStop(1, '#ffb300');
+    } else {
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(1, '#f7f1e5');
+    }
+    drawRoundedRect(octx, 0, 0, pw, ph, 10);
+    octx.fillStyle = grad;
+    octx.fill();
+    octx.lineWidth = isGold ? 3.5 : 2.5;
+    octx.strokeStyle = isGold ? '#e68a00' : '#d8c9b4';
+    octx.stroke();
+
+    // Large photo window occupying almost the entire card!
+    const ix = 7, iy = 7, iw = pw - 14, ih = ph - 18;
+    octx.save();
+    drawRoundedRect(octx, ix, iy, iw, ih, 7);
+    octx.clip();
+
+    const skyPalettes = [
+      ['#90e0ef', '#fff8d6'],
+      ['#38bdf8', '#e0f7fa'],
+      ['#ff7b54', '#ffd56b'],
+      ['#1d2d50', '#3e5c76']
+    ];
+    const pal = skyPalettes[stageIndex] || skyPalettes[0];
+    const bg = octx.createLinearGradient(0, iy, 0, iy + ih);
+    bg.addColorStop(0, pal[0]);
+    bg.addColorStop(1, pal[1]);
+    octx.fillStyle = bg;
+    octx.fillRect(ix, iy, iw, ih);
+
+    // Bright cabin floor & handrail inside photo
+    octx.fillStyle = 'rgba(255, 248, 232, 0.72)';
+    octx.fillRect(ix, iy + ih * 0.68, iw, ih * 0.32);
+    octx.strokeStyle = '#f4b942';
+    octx.lineWidth = 2.5;
+    octx.beginPath();
+    octx.moveTo(ix, iy + ih * 0.62);
+    octx.lineTo(ix + iw, iy + ih * 0.62);
+    octx.stroke();
+
+    // Render all passengers large & crisp inside the photo
+    octx.save();
+    octx.translate(ix + iw * 0.5, iy + ih * 0.90);
+    const scaleFit = cabinCrew.length >= 4 ? 0.38 : 0.45;
+    octx.scale(scaleFit, scaleFit);
+    for (let i = 0; i < cabinCrew.length; i++) {
+      const p = cabinCrew[i];
+      drawPassengerCharacter(octx, p, p.cabinX * 0.85, p.cabinY, 1, true, false);
+    }
+    octx.restore();
+
+    // Corner time emblem & gold star stamp
+    drawTimeEmblem(octx, ix + 13, iy + 13, 6.5, stageIndex);
+    if (isGold) {
+      octx.fillStyle = '#ffb703';
+      drawStarShape(octx, ix + iw - 14, iy + 14, 9, 4.2, 5);
+      octx.fill();
+      octx.strokeStyle = '#ffffff';
+      octx.lineWidth = 1.2;
+      octx.stroke();
+    }
+    octx.restore();
+
+    return {
+      canvas: off,
+      isGold,
+      stage: stageIndex,
+      popAnim: 1
+    };
+  }
+
+  // =========================================================================
+  // 8. BOARDING, SKIPPING & OUTCOME TRANSITIONS
+  // =========================================================================
+  function boardFrontPassenger(p, dropX, dropY) {
+    // Animate smoothly from drop spot into exact standing position inside cabin
+    const cabinFloorY = ELEV.baseTopY + sinkPx + ELEV.cabinH - 22;
+    p.cabinX = Math.max(-140, Math.min(140, dropX - ELEV.cx));
+    p.cabinY = Math.max(-60, Math.min(20, dropY - cabinFloorY));
+    p.hopAnim = 1;
+
+    cabinCrew.push(p);
+    arrangeCabinCrew();
+    recalcElevatorLoad();
+
+    const ratio = currentWeight / effectiveLimit;
+    // Strong downward spring impulse so child sees and feels the sink immediately!
+    sinkVel += 180 + p.type.weight * 4.2;
+    SFX.board(p.type.weight, ratio);
+
+    const creakCount = ratio > 0.82 ? 5 : ratio > 0.50 ? 3 : 1;
+    for (let i = 0; i < creakCount; i++) {
+      spawnCreakSymbol(Math.min(1.3, ratio + 0.25));
+    }
+
+    refillQueue(false);
+
+    if (ratio >= 1.44 || cabinCrew.length >= 7) {
+      triggerCloseDoors(true);
+    }
+  }
+
+  function skipFrontPassenger(p) {
+    const emptyIdx = benchSeats.findIndex(s => s === null);
+    if (emptyIdx === -1) return false;
+    const seat = BENCH.cushions[emptyIdx];
+    p.targetX = seat.x;
+    p.targetY = seat.y - 4;
+    p.hopAnim = 1;
+    benchSeats[emptyIdx] = p;
+    SFX.benchSit();
+    refillQueue(false);
+    return true;
+  }
+
+  function moveBenchToLounge() {
+    for (let i = 0; i < benchSeats.length; i++) {
+      const p = benchSeats[i];
+      if (p) {
+        const slot = loungeCrowd.length;
+        p.x = BENCH.cushions[i].x;
+        p.y = BENCH.cushions[i].y - 4;
+        p.targetX = 56 + (slot % 5) * 58 + ((Math.floor(slot / 5) % 2) * 20);
+        p.targetY = 335 - Math.min(1, Math.floor(slot / 5)) * 24;
+        loungeCrowd.push(p);
+        if (loungeCrowd.length > 12) {
+          loungeCrowd.shift();
+        }
+        benchSeats[i] = null;
+      }
+    }
+  }
+
+  function triggerCloseDoors(instantOver = false) {
+    if (phase !== 'PLAY' || cabinCrew.length === 0) return;
+    zoomedPhoto = null;
+    effectiveLimit = calcEffectiveLimit(giriStreak);
+    const ratio = currentWeight / effectiveLimit;
+
+    if (ratio > 1.0001 || instantOver) {
+      judgeOutcome = 'OVER';
+    } else if (ratio >= 0.78) {
+      judgeOutcome = 'GIRI';
+    } else {
+      judgeOutcome = 'NORMAL';
+    }
+
+    phase = 'JUDGING';
+    phaseTimer = 0;
+    SFX.doorPress();
+  }
+
+  function advanceTimeAfterSuccess() {
+    ridesInStage++;
+    if (ridesInStage >= 2) {
+      ridesInStage = 0;
+      if (stageIndex < 3) {
+        stageIndex++;
+      } else {
+        dayLoops++;
+        stageIndex = 0;
+      }
+      queue = queue.slice(0, 2);
+      refillQueue(false);
+    }
+  }
+
+  function startNextRide() {
+    cabinCrew = [];
+    currentWeight = 0;
+    cabinLiftY = 0;
+    doorCloseRatio = 0;
+    moveBenchToLounge();
+    recalcElevatorLoad();
+    refillQueue(false);
+    phase = 'PLAY';
+    phaseTimer = 0;
+  }
+
+  // =========================================================================
+  // 9. UPDATE LOOP
+  // =========================================================================
+  function update(dt) {
+    timeSec += dt;
+
+    // Continuous sky & lighting progress (even mid-stage rides advance the sun/sky subtly!)
+    const targetSky = stageIndex + ridesInStage * 0.42;
+    if (stageIndex === 0 && ridesInStage === 0 && skyBlend > 2.4) {
+      skyBlend += dt * 1.6;
+      if (skyBlend >= 4) skyBlend = 0;
+    } else {
+      skyBlend += (targetSky - skyBlend) * Math.min(1, dt * 1.8);
+    }
+
+    if (benchRejectShake > 0) benchRejectShake = Math.max(0, benchRejectShake - dt * 3);
+    if (emptyBtnBounce > 0) emptyBtnBounce = Math.max(0, emptyBtnBounce - dt * 3);
+    if (flashAlpha > 0) flashAlpha = Math.max(0, flashAlpha - dt * 2.6);
+
+    if (!hasEverDragged && phase === 'PLAY') {
+      idleHintTimer += dt;
+    }
+
+    // Lively spring physics for elevator cabin sinking
+    const springK = 135;
+    const damping = 11.5;
+    const force = (targetSinkPx - sinkPx) * springK;
+    sinkVel = (sinkVel + force * dt) * Math.exp(-damping * dt);
+    sinkPx += sinkVel * dt;
+
+    // Smoothly slide boarded passengers to their side-by-side spots inside the cabin
+    for (const p of cabinCrew) {
+      p.cabinX += (p.targetCabinX - p.cabinX) * Math.min(1, dt * 11);
+      p.cabinY += (p.targetCabinY - p.cabinY) * Math.min(1, dt * 11);
+      if (p.hopAnim > 0) p.hopAnim = Math.max(0, p.hopAnim - dt * 3.5);
+    }
+
+    // Periodic creak marks & creak audio under heavy load
+    if (phase === 'PLAY' && cabinCrew.length > 0) {
+      const ratio = currentWeight / effectiveLimit;
+      if (ratio > 0.42) {
+        creakTimer -= dt;
+        const interval = Math.max(0.15, 0.70 - ratio * 0.46);
+        if (creakTimer <= 0) {
+          creakTimer = interval;
+          spawnCreakSymbol(Math.min(1.35, ratio));
+        }
+      }
+      if (ratio > 0.75) {
+        ambientCreakAudioTimer -= dt;
+        if (ambientCreakAudioTimer <= 0) {
+          ambientCreakAudioTimer = Math.max(0.9, 1.9 - ratio * 0.7);
+          SFX.creak(Math.min(1.0, ratio * 0.75));
+        }
+      }
+    }
+
+    // Walk foreground queue forward across the wide red carpet
+    for (const p of queue) {
+      p.x += (p.targetX - p.x) * Math.min(1, dt * 8.5);
+      p.y += (p.targetY - p.y) * Math.min(1, dt * 8.5);
+      p.scale += (p.targetScale - p.scale) * Math.min(1, dt * 8.5);
+      if (p.hopAnim > 0) p.hopAnim = Math.max(0, p.hopAnim - dt * 3.5);
+    }
+
+    for (const p of benchSeats) {
+      if (p) {
+        p.x += (p.targetX - p.x) * Math.min(1, dt * 10);
+        p.y += (p.targetY - p.y) * Math.min(1, dt * 10);
+        if (p.hopAnim > 0) p.hopAnim = Math.max(0, p.hopAnim - dt * 3);
+      }
+    }
+    for (const p of loungeCrowd) {
+      p.x += (p.targetX - p.x) * Math.min(1, dt * 4.5);
+      p.y += (p.targetY - p.y) * Math.min(1, dt * 4.5);
+    }
+
+    for (let i = creakSymbols.length - 1; i >= 0; i--) {
+      creakSymbols[i].life += dt;
+      if (creakSymbols[i].life >= creakSymbols[i].maxLife) {
+        creakSymbols.splice(i, 1);
+      }
+    }
+
+    // Big Golden Stars flying to bright top-right ribbon
+    for (let i = 0; i < goldenStars.length; i++) {
+      const st = goldenStars[i];
+      if (!st.landed) {
+        st.t += dt * 1.45;
+        if (st.t >= 1) {
+          st.t = 1;
+          st.landed = true;
+          st.x = st.destX;
+          st.y = st.destY;
+          st.pulse = 1;
+          SFX.starDing(i);
+          spawnConfettiBurst(st.destX, st.destY, 12, true);
+        } else if (st.t > 0) {
+          const ease = 1 - Math.pow(1 - st.t, 3);
+          st.x += (st.destX - st.x) * ease * 0.24;
+          st.y += (st.destY - st.y) * ease * 0.24 - Math.sin(st.t * Math.PI) * 3.5;
+          st.rot += dt * 8;
+        }
+      } else if (st.pulse > 0) {
+        st.pulse = Math.max(0, st.pulse - dt * 2.5);
+      }
+    }
+
+    // Fireworks & Particles
+    for (let i = fireworks.length - 1; i >= 0; i--) {
+      const fw = fireworks[i];
+      fw.y += fw.vy * dt;
+      fw.vy += 260 * dt;
+      if (fw.y <= fw.targetY || fw.vy >= -40) {
+        SFX.fireworkPop();
+        for (let k = 0; k < 28; k++) {
+          const a = (k / 28) * Math.PI * 2 + Math.random() * 0.15;
+          const sp = 95 + Math.random() * 195;
+          particles.push({
+            kind: 'star',
+            x: fw.x,
+            y: fw.y,
+            vx: Math.cos(a) * sp,
+            vy: Math.sin(a) * sp,
+            gravity: 160,
+            rot: Math.random() * 6,
+            vrot: 5,
+            size: 8 + Math.random() * 7,
+            color: k % 2 === 0 ? fw.color : '#fff6b3',
+            life: 0,
+            maxLife: 0.9 + Math.random() * 0.45
+          });
+        }
+        fireworks.splice(i, 1);
+      }
+    }
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const pt = particles[i];
+      pt.life += dt;
+      if (pt.life >= pt.maxLife) {
+        particles.splice(i, 1);
+        continue;
+      }
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vy += pt.gravity * dt;
+      pt.rot += pt.vrot * dt;
+    }
+
+    // Gallery scroll
+    if (!GALLERY.isDragging) {
+      const maxScroll = Math.max(0, photos.length * GALLERY.cardPitch - 1140);
+      GALLERY.targetScrollX = Math.max(0, Math.min(maxScroll, GALLERY.targetScrollX));
+      GALLERY.scrollX += (GALLERY.targetScrollX - GALLERY.scrollX) * Math.min(1, dt * 10);
+    }
+    for (const ph of photos) {
+      if (ph.popAnim > 0) ph.popAnim = Math.max(0, ph.popAnim - dt * 2.5);
+    }
+    if (zoomedPhoto) {
+      zoomedPhoto.timer -= dt;
+      if (zoomedPhoto.timer <= 0) zoomedPhoto = null;
+    }
+
+    if (flyingPolaroid) {
+      flyingPolaroid.t += dt * 1.4;
+      if (flyingPolaroid.t >= 1) {
+        photos.push(flyingPolaroid.photo);
+        const maxScroll = Math.max(0, photos.length * GALLERY.cardPitch - 1140);
+        GALLERY.targetScrollX = maxScroll;
+        SFX.pickup(12);
+        flyingPolaroid = null;
+      }
+    }
+
+    // Phase state machine
+    if (phase === 'JUDGING') {
+      phaseTimer += dt;
+      doorCloseRatio = Math.min(1, phaseTimer / 0.50);
+
+      if (phaseTimer >= 0.70) {
+        if (judgeOutcome === 'OVER') {
+          phase = 'BUZZER_TUMBLE';
+          phaseTimer = 0;
+          giriStreak = 0;
+          SFX.buzzerTumble();
+          sinkVel += 280;
+          for (let i = 0; i < cabinCrew.length; i++) {
+            const dir = i % 2 === 0 ? 1 : -1;
+            cabinCrew[i].tumbleAngle = dir * (1.25 + Math.random() * 0.42);
+          }
+          spawnPuffClouds(ELEV.cx, ELEV.baseTopY + 200 + sinkPx, 14);
+        } else {
+          phase = 'POSE_SNAP';
+          phaseTimer = 0;
+          if (judgeOutcome === 'GIRI') {
+            giriStreak = Math.min(3, giriStreak + 1);
+            SFX.giriFanfare();
+            spawnConfettiBurst(ELEV.cx, ELEV.baseTopY + 90, 58, false);
+            launchFirework(250, 145);
+            launchFirework(625, 110);
+            launchFirework(990, 145);
+            if (stageIndex === 3 && ridesInStage === 1) {
+              launchFirework(420, 125);
+              launchFirework(830, 125);
+            }
+            awardGoldenStars(giriStreak >= 2 ? 2 : 1);
+          } else {
+            giriStreak = 0;
+            SFX.normalClear();
+            spawnConfettiBurst(ELEV.cx, ELEV.baseTopY + 110, 22, false);
+          }
+        }
+      }
+    } else if (phase === 'POSE_SNAP') {
+      phaseTimer += dt;
+      doorCloseRatio = Math.max(0, 1 - phaseTimer * 4.6);
+
+      if (phaseTimer >= 0.45 && !flyingPolaroid && flashAlpha === 0 && phaseTimer < 0.7) {
+        flashAlpha = 0.82;
+        SFX.shutter();
+        const snap = captureRideSnapshot(judgeOutcome === 'GIRI');
+        const destIdx = photos.length;
+        const maxScrollAfter = Math.max(0, (destIdx + 1) * GALLERY.cardPitch - 1140);
+        const destX = 160 + destIdx * GALLERY.cardPitch - maxScrollAfter;
+        flyingPolaroid = {
+          photo: snap,
+          startX: ELEV.cx,
+          startY: ELEV.baseTopY + 140,
+          destX: Math.min(1190, Math.max(160, destX)),
+          destY: GALLERY.y + GALLERY.h * 0.5,
+          t: -0.32
+        };
+      }
+
+      const holdDur = judgeOutcome === 'GIRI' ? 1.52 : 1.02;
+      if (phaseTimer >= holdDur) {
+        phase = 'ASCENDING';
+        phaseTimer = 0;
+        SFX.elevatorRise();
+      }
+    } else if (phase === 'ASCENDING') {
+      phaseTimer += dt;
+      doorCloseRatio = Math.min(1, phaseTimer * 4.2);
+      if (phaseTimer > 0.20) {
+        const t = (phaseTimer - 0.20) / 0.72;
+        cabinLiftY = -Math.pow(t, 2.1) * 540;
+      }
+      if (phaseTimer >= 0.94) {
+        advanceTimeAfterSuccess();
+        startNextRide();
+      }
+    } else if (phase === 'BUZZER_TUMBLE') {
+      phaseTimer += dt;
+      doorCloseRatio = Math.max(0, 1 - phaseTimer * 5);
+      if (phaseTimer >= 2.10) {
+        spawnPuffClouds(ELEV.cx, ELEV.baseTopY + 190 + sinkPx, 12);
+        startNextRide();
+      }
+    }
+  }
+
+  // =========================================================================
+  // 10. VECTOR DRAWING HELPERS & FULL-SCENE TIME-OF-DAY PALETTE
+  // =========================================================================
+  function drawRoundedRect(c, x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.arcTo(x + w, y, x + w, y + h, rr);
+    c.arcTo(x + w, y + h, x, y + h, rr);
+    c.arcTo(x, y + h, x, y, rr);
+    c.arcTo(x, y, x + w, y, rr);
+    c.closePath();
+  }
+
+  function drawStarShape(c, cx, cy, outerR, innerR, points = 5) {
+    c.beginPath();
+    for (let i = 0; i < points * 2; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = (i * Math.PI) / points - Math.PI * 0.5;
+      const px = cx + Math.cos(a) * r;
+      const py = cy + Math.sin(a) * r;
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    }
+    c.closePath();
+  }
+
+  function lerpColor(hexA, hexB, t) {
+    const a = parseInt(hexA.slice(1), 16);
+    const b = parseInt(hexB.slice(1), 16);
+    const ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
+    const br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
+    const rr = Math.round(ar + (br - ar) * t);
+    const rg = Math.round(ag + (bg - ag) * t);
+    const rb = Math.round(ab + (bb - ab) * t);
+    return `rgb(${rr},${rg},${rb})`;
+  }
+
+  function getSceneLighting(blend) {
+    // 0: Fresh Pink-Gold Morning | 1: Crisp Bright Blue Noon | 2: Rich Amber Sunset | 3: Starry Royal Night
+    const skyTops  = ['#7bdff2', '#1d9bf0', '#e85d04', '#0f172a', '#7bdff2'];
+    const skyMids  = ['#b2f7ef', '#7dd3fc', '#f48c06', '#1e293b', '#b2f7ef'];
+    const skyBots  = ['#ffe5ba', '#e0f2fe', '#ffba08', '#334155', '#ffe5ba'];
+    const walls    = ['#fff5e8', '#fffcf5', '#ffe0bd', '#cbd5e1', '#fff5e8'];
+    const floors   = ['#f5e6d3', '#f7ede0', '#f3cfa4', '#b8c0d4', '#f5e6d3'];
+    const tints    = [
+      [255, 224, 150, 0.14], // Morning warm sunbeams
+      [255, 255, 255, 0.04], // Noon crystal clear daylight
+      [255, 125, 35,  0.22], // Evening rich golden-orange sunset wash
+      [25,  38,  88,  0.28], // Night deep twilight blue ambiance
+      [255, 224, 150, 0.14]
+    ];
+
+    const clamped = ((blend % 4) + 4) % 4;
+    const idx = Math.floor(clamped);
+    const f = clamped - idx;
+
+    const tA = tints[idx], tB = tints[idx + 1];
+    const tr = Math.round(tA[0] + (tB[0] - tA[0]) * f);
+    const tg = Math.round(tA[1] + (tB[1] - tA[1]) * f);
+    const tb = Math.round(tA[2] + (tB[2] - tA[2]) * f);
+    const ta = (tA[3] + (tB[3] - tA[3]) * f).toFixed(3);
+
+    // Lamp glow ramps up through Evening into Night
+    let lampGlow = 0;
+    if (clamped > 1.5 && clamped <= 3.3) {
+      lampGlow = Math.min(1, (clamped - 1.5) / 1.1);
+    } else if (clamped > 3.3) {
+      lampGlow = Math.max(0, 1 - (clamped - 3.3) / 0.7);
+    }
+
+    return {
+      skyTop: lerpColor(skyTops[idx], skyTops[idx + 1], f),
+      skyMid: lerpColor(skyMids[idx], skyMids[idx + 1], f),
+      skyBot: lerpColor(skyBots[idx], skyBots[idx + 1], f),
+      wall:   lerpColor(walls[idx],   walls[idx + 1],   f),
+      floor:  lerpColor(floors[idx],  floors[idx + 1],  f),
+      tintCss: `rgba(${tr},${tg},${tb},${ta})`,
+      lampGlow,
+      blend: clamped
+    };
+  }
+
+  function drawTimeEmblem(c, cx, cy, r, stg) {
+    c.save();
+    if (stg === 0) {
+      c.fillStyle = '#ffb703';
+      c.beginPath();
+      c.arc(cx, cy + 2, r * 0.85, Math.PI, 0);
+      c.fill();
+      c.strokeStyle = '#fb8500';
+      c.lineWidth = 2;
+      c.beginPath();
+      c.moveTo(cx - r * 1.2, cy + 2);
+      c.lineTo(cx + r * 1.2, cy + 2);
+      c.stroke();
+    } else if (stg === 1) {
+      c.fillStyle = '#ff9f1c';
+      c.beginPath();
+      c.arc(cx, cy, r * 0.75, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = '#ffb703';
+      c.lineWidth = 2;
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        c.beginPath();
+        c.moveTo(cx + Math.cos(a) * r * 0.9, cy + Math.sin(a) * r * 0.9);
+        c.lineTo(cx + Math.cos(a) * r * 1.3, cy + Math.sin(a) * r * 1.3);
+        c.stroke();
+      }
+    } else if (stg === 2) {
+      c.fillStyle = '#f77f00';
+      c.beginPath();
+      c.arc(cx, cy, r * 0.88, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#9d4edd';
+      drawRoundedRect(c, cx - r * 1.1, cy + 1, r * 2.2, r * 0.55, 3);
+      c.fill();
+    } else {
+      c.fillStyle = '#ffe66d';
+      c.beginPath();
+      c.arc(cx, cy, r * 0.92, 0.3, Math.PI * 2 - 0.3);
+      c.fill();
+      c.fillStyle = '#1d3557';
+      c.beginPath();
+      c.arc(cx + r * 0.38, cy - r * 0.2, r * 0.72, 0, Math.PI * 2);
+      c.fill();
+    }
+    c.restore();
+  }
+
+  // =========================================================================
+  // 11. PANORAMIC DEPARTMENT STORE & FULL-SCENE DAY-TO-NIGHT WINDOWS
+  // =========================================================================
+  function drawDepartmentStoreScene(light) {
+    // 1. Exterior Sky Canvas behind huge panoramic arched windows
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, 440);
+    skyGrad.addColorStop(0, light.skyTop);
+    skyGrad.addColorStop(0.55, light.skyMid);
+    skyGrad.addColorStop(1, light.skyBot);
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(-300, -200, VW + 600, 680);
+
+    // 2. Outdoor Sun / Sunset / Stars / Moon & City Park Skyline seen across the whole hall!
+    drawOutdoorSkyPanorama(light);
+
+    // 3. Department Store Interior Architecture with 3 Giant Floor-to-Ceiling Arched Windows
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(-300, -200, VW + 600, 720);
+    // Cut out 3 huge panoramic arched windows (Left, Center-Top above shaft, Right)
+    const arches = [
+      { cx: 205, topY: 56, w: 308, botY: 432 },
+      { cx: 625, topY: 16, w: 396, botY: 180 },
+      { cx: 1068, topY: 56, w: 318, botY: 432 }
+    ];
+    for (const ar of arches) {
+      const r = ar.w * 0.5;
+      const archCy = ar.topY + r;
+      ctx.moveTo(ar.cx - r, ar.botY);
+      ctx.lineTo(ar.cx + r, ar.botY);
+      ctx.lineTo(ar.cx + r, archCy);
+      ctx.arc(ar.cx, archCy, r, 0, Math.PI, true);
+      ctx.closePath();
+    }
+    ctx.fillStyle = light.wall;
+    ctx.fill('evenodd');
+    ctx.restore();
+
+    // Window mullions & golden frames + diagonal light shafts streaming onto the floor!
+    drawPanoramicWindowFramesAndLightShafts(arches, light);
+
+    // 4. Marble Hall Floor & Foreground Promenade
+    const floorGrad = ctx.createLinearGradient(0, 470, 0, GALLERY.y);
+    floorGrad.addColorStop(0, light.floor);
+    floorGrad.addColorStop(1, lerpColor('#e8d5bc', '#9da8c4', light.lampGlow * 0.55));
+    ctx.fillStyle = floorGrad;
+    ctx.fillRect(-300, 468, VW + 600, GALLERY.y - 468);
+
+    // Subtle marble floor tiles
+    ctx.strokeStyle = 'rgba(160, 130, 95, 0.18)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-300, 468);
+    ctx.lineTo(VW + 300, 468);
+    ctx.moveTo(-300, 565);
+    ctx.lineTo(VW + 300, 565);
+    ctx.stroke();
+
+    // 5. 18+ Department Store Decorations bathed in the changing light
+    drawChandelier(392, 18, light.lampGlow);
+    drawChandelier(858, 18, light.lampGlow);
+    drawPennantGarland(68, 16, 345, 52);
+    drawPennantGarland(910, 52, 1180, 18);
+    drawAnalogueClock(392, 132, stageIndex);
+    drawBalloonCluster(48, 175, ['#ff595e', '#ffca3a', '#4cc9f0', '#ff7597']);
+    drawBalloonCluster(1228, 175, ['#80ed99', '#ffd166', '#b79ced', '#ff595e']);
+
+    // Hanging flower baskets on pilasters
+    drawFlowerPlanter(354, 212);
+    drawFlowerPlanter(822, 212);
+
+    // Boutique Dress Mannequin & Crown Case (Left wing)
+    drawBoutiqueMannequin(44, 250, light.lampGlow);
+    drawCrownPedestal(378, 392, light.lampGlow);
+
+    // Bubbling Marble Fountain & Gachapon Toy Machine
+    drawWaterFountain(392, 478);
+    drawIceCreamStatue(32, 500);
+
+    // Toy Shop Train/Rocking Horse Showcase, Gachapon & Topiary Trees (Right wing)
+    drawToyDisplayStand(1062, 346, light.lampGlow);
+    drawGachaponMachine(866, 444);
+    drawTopiaryTree(866, 360);
+    drawTopiaryTree(1228, 468);
+
+    // Warm brass floor streetlamps that switch ON at Evening & Night!
+    drawFloorLamp(38, 365, light.lampGlow);
+    drawFloorLamp(1192, 365, light.lampGlow);
+
+    // Full-Width Red Velvet Queue Carpet & Golden Front-Passenger Spotlight Mat
+    drawFullWidthQueueCarpet(light.lampGlow);
+
+    // Bright Top-Right Star Ribbon (slim, airy, zero dark box!)
+    drawBrightStarRibbon();
+  }
+
+  function drawOutdoorSkyPanorama(light) {
+    ctx.save();
+    const b = light.blend;
+
+    // Sun trajectory across the giant windows from Morning (left-low) -> Noon (high) -> Evening (right-setting)
+    if (b < 2.75) {
+      const sunT = Math.min(1, b / 2.4);
+      const sunX = 185 + sunT * 900;
+      const sunY = 250 - Math.sin(sunT * Math.PI) * 195;
+      const sunCol = b < 1.3 ? '#fff3b0' : '#ff9f1c';
+      const haloCol = b < 1.3 ? 'rgba(255, 243, 176, 0.38)' : 'rgba(255, 123, 0, 0.42)';
+
+      ctx.fillStyle = haloCol;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 82, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = sunCol;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 44, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Drifting clouds (white in Morning/Noon, coral-violet in Evening)
+    if (b < 2.8) {
+      const cloudCol = b < 1.4
+        ? 'rgba(255, 255, 255, 0.88)'
+        : 'rgba(255, 175, 145, 0.72)';
+      ctx.fillStyle = cloudCol;
+      const cloudSeeds = [140, 320, 610, 960, 1140];
+      cloudSeeds.forEach((cx, i) => {
+        const ox = ((cx + timeSec * (8 + i * 2)) % 1360) - 40;
+        const oy = 95 + (i % 3) * 52;
+        ctx.beginPath();
+        ctx.arc(ox, oy, 26, 0, Math.PI * 2);
+        ctx.arc(ox + 26, oy - 8, 32, 0, Math.PI * 2);
+        ctx.arc(ox + 54, oy, 24, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+
+    // Morning flying birds
+    if (b < 0.9) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 2.5;
+      for (let i = 0; i < 4; i++) {
+        const bx = 130 + i * 44 + Math.sin(timeSec * 1.6 + i) * 20;
+        const by = 135 + (i % 2) * 22;
+        ctx.beginPath();
+        ctx.arc(bx - 7, by, 7, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.arc(bx + 7, by, 7, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+      }
+    }
+
+    // Night twinkling stars & big glowing crescent moon across the windows!
+    if (b > 2.2) {
+      const nightAlpha = Math.min(1, (b - 2.2) / 0.65);
+      ctx.save();
+      ctx.globalAlpha = nightAlpha;
+      ctx.fillStyle = '#fff9c4';
+      for (let s = 0; s < 42; s++) {
+        const sx = 60 + (s * 173) % 1180;
+        const sy = 34 + (s * 67) % 270;
+        const tw = 1.8 + Math.sin(timeSec * 4.2 + s) * 1.3;
+        ctx.beginPath();
+        ctx.arc(sx, sy, Math.max(0.6, tw), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Big Crescent Moon in right panoramic window
+      ctx.fillStyle = 'rgba(255, 235, 130, 0.25)';
+      ctx.beginPath();
+      ctx.arc(1075, 145, 62, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffe66d';
+      ctx.beginPath();
+      ctx.arc(1075, 145, 38, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = light.skyTop;
+      ctx.beginPath();
+      ctx.arc(1091, 135, 32, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Distant Park Trees & Ferris Wheel / City Silhouette outside the windows (lit windows at night!)
+    const silCol = b > 2.3 ? '#1b263b' : b > 1.4 ? '#8d5b4c' : '#74c69d';
+    ctx.fillStyle = silCol;
+    const buildings = [
+      [75, 320, 62, 120], [145, 295, 74, 145], [235, 335, 58, 105],
+      [930, 325, 68, 115], [1010, 285, 78, 155], [1100, 315, 72, 125]
+    ];
+    for (const bd of buildings) {
+      drawRoundedRect(ctx, bd[0], bd[1], bd[2], bd[3], 4);
+      ctx.fill();
+      if (light.lampGlow > 0.25) {
+        ctx.fillStyle = `rgba(255, 230, 125, ${light.lampGlow * 0.85})`;
+        for (let wy = bd[1] + 16; wy < bd[1] + bd[3] - 20; wy += 22) {
+          for (let wx = bd[0] + 12; wx < bd[0] + bd[2] - 14; wx += 18) {
+            ctx.fillRect(wx, wy, 8, 11);
+          }
+        }
+        ctx.fillStyle = silCol;
+      }
+    }
+    // Outdoor Ferris Wheel silhouette in Left Window
+    ctx.strokeStyle = light.lampGlow > 0.3 ? '#ffd166' : 'rgba(255,255,255,0.65)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(285, 275, 56, 0, Math.PI * 2);
+    ctx.stroke();
+    for (let i = 0; i < 8; i++) {
+      const a = timeSec * 0.3 + (i / 8) * Math.PI * 2;
+      ctx.fillStyle = light.lampGlow > 0.3 ? '#ff7597' : '#ffffff';
+      ctx.beginPath();
+      ctx.arc(285 + Math.cos(a) * 56, 275 + Math.sin(a) * 56, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawPanoramicWindowFramesAndLightShafts(arches, light) {
+    ctx.save();
+    // Diagonal sunbeams / sunset rays / moonlight beams cast across the lobby!
+    const beamShift = light.blend < 1.2 ? 95 : light.blend < 2.4 ? -115 : -45;
+    let beamColor = 'rgba(255, 245, 190, 0.18)';
+    if (light.blend >= 1.4 && light.blend < 2.5) {
+      beamColor = 'rgba(255, 145, 50, 0.22)';
+    } else if (light.blend >= 2.5) {
+      beamColor = 'rgba(180, 215, 255, 0.11)';
+    }
+
+    for (const ar of [arches[0], arches[2]]) {
+      ctx.fillStyle = beamColor;
+      ctx.beginPath();
+      ctx.moveTo(ar.cx - ar.w * 0.45, ar.botY);
+      ctx.lineTo(ar.cx + ar.w * 0.45, ar.botY);
+      ctx.lineTo(ar.cx + ar.w * 0.55 + beamShift, 590);
+      ctx.lineTo(ar.cx - ar.w * 0.35 + beamShift, 590);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Elegant brass window mullions & arches
+    ctx.strokeStyle = '#d4a347';
+    for (const ar of arches) {
+      const r = ar.w * 0.5;
+      const archCy = ar.topY + r;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(ar.cx, ar.topY);
+      ctx.lineTo(ar.cx, ar.botY);
+      ctx.moveTo(ar.cx - r * 0.5, ar.topY + r * 0.15);
+      ctx.lineTo(ar.cx - r * 0.5, ar.botY);
+      ctx.moveTo(ar.cx + r * 0.5, ar.topY + r * 0.15);
+      ctx.lineTo(ar.cx + r * 0.5, ar.botY);
+      if (ar.botY - ar.topY > 200) {
+        ctx.moveTo(ar.cx - r, archCy + 55);
+        ctx.lineTo(ar.cx + r, archCy + 55);
+      }
+      ctx.stroke();
+
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(ar.cx - r, ar.botY);
+      ctx.lineTo(ar.cx + r, ar.botY);
+      ctx.lineTo(ar.cx + r, archCy);
+      ctx.arc(ar.cx, archCy, r, 0, Math.PI, true);
+      ctx.closePath();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawChandelier(cx, topY, glow) {
+    ctx.save();
+    ctx.strokeStyle = '#d4a347';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(cx, 0);
+    ctx.lineTo(cx, topY + 34);
+    ctx.stroke();
+
+    if (glow > 0.05) {
+      ctx.fillStyle = `rgba(255, 226, 115, ${0.24 * glow})`;
+      ctx.beginPath();
+      ctx.arc(cx, topY + 36, 62, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    for (const dx of [-36, -18, 18, 36]) {
+      ctx.beginPath();
+      ctx.moveTo(cx, topY + 34);
+      ctx.quadraticCurveTo(cx + dx * 0.6, topY + 52, cx + dx, topY + 40);
+      ctx.stroke();
+      ctx.fillStyle = glow > 0.2 ? '#fff394' : '#fffdf7';
+      ctx.beginPath();
+      ctx.ellipse(cx + dx, topY + 33, 4.5, 7, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawFloorLamp(cx, topY, glow) {
+    ctx.save();
+    ctx.fillStyle = '#b08948';
+    ctx.fillRect(cx - 4, topY, 8, 118);
+    ctx.beginPath();
+    ctx.ellipse(cx, topY + 118, 18, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (glow > 0.05) {
+      ctx.fillStyle = `rgba(255, 220, 110, ${0.38 * glow})`;
+      ctx.beginPath();
+      ctx.arc(cx, topY - 8, 44, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = glow > 0.2 ? '#fff3a1' : '#fff9eb';
+    ctx.strokeStyle = '#d4a347';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(cx, topY - 8, 17, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawPennantGarland(x1, y1, x2, y2) {
+    const colors = ['#ff595e', '#ffca3a', '#8ac926', '#4cc9f0', '#ff7597', '#b79ced'];
+    ctx.save();
+    ctx.strokeStyle = '#b08948';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.quadraticCurveTo((x1 + x2) * 0.5, Math.max(y1, y2) + 28, x2, y2);
+    ctx.stroke();
+    const n = 9;
+    for (let i = 1; i < n; i++) {
+      const t = i / n;
+      const mt = 1 - t;
+      const cx = mt * mt * x1 + 2 * mt * t * ((x1 + x2) * 0.5) + t * t * x2;
+      const cy = mt * mt * y1 + 2 * mt * t * (Math.max(y1, y2) + 28) + t * t * y2;
+      ctx.fillStyle = colors[i % colors.length];
+      ctx.beginPath();
+      ctx.moveTo(cx - 10, cy);
+      ctx.lineTo(cx + 10, cy);
+      ctx.lineTo(cx, cy + 19);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawAnalogueClock(cx, cy, stg) {
+    ctx.save();
+    ctx.fillStyle = '#d4a347';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 32, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fffdf7';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 26, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#6f4e37';
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a) * 20, cy + Math.sin(a) * 20, i % 3 === 0 ? 2.5 : 1.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const hours = [9, 12, 5, 8.5];
+    const hrAngle = ((hours[stg] || 9) / 12) * Math.PI * 2 - Math.PI * 0.5;
+    const minAngle = (stg === 3 ? 0.5 : 0) * Math.PI * 2 - Math.PI * 0.5;
+    ctx.strokeStyle = '#3d2c2e';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(hrAngle) * 13, cy + Math.sin(hrAngle) * 13);
+    ctx.stroke();
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(minAngle) * 18, cy + Math.sin(minAngle) * 18);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawBalloonCluster(cx, cy, cols) {
+    ctx.save();
+    const offsets = [[-14, -10], [13, -15], [-4, -26], [14, 2]];
+    for (let i = 0; i < cols.length; i++) {
+      const bx = cx + offsets[i][0] + Math.sin(timeSec * 2 + i) * 3;
+      const by = cy + offsets[i][1] + Math.cos(timeSec * 1.7 + i) * 3;
+      ctx.strokeStyle = '#b8a398';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(bx, by + 14);
+      ctx.lineTo(cx, cy + 36);
+      ctx.stroke();
+      ctx.fillStyle = cols[i];
+      ctx.beginPath();
+      ctx.ellipse(bx, by, 12, 15, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawFlowerPlanter(x, y) {
+    ctx.save();
+    drawRoundedRect(ctx, x, y, 68, 16, 5);
+    ctx.fillStyle = '#b56547';
+    ctx.fill();
+    ctx.fillStyle = '#52b788';
+    for (let i = 0; i < 4; i++) {
+      ctx.beginPath();
+      ctx.arc(x + 12 + i * 15, y, 8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const fCols = ['#ff7597', '#ffd166', '#ff9f1c', '#ff7597'];
+    for (let i = 0; i < 4; i++) {
+      ctx.fillStyle = fCols[i];
+      ctx.beginPath();
+      ctx.arc(x + 12 + i * 15, y - 2, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawBoutiqueMannequin(cx, cy, glow) {
+    ctx.save();
+    if (glow > 0.2) {
+      ctx.fillStyle = `rgba(255, 230, 140, ${0.22 * glow})`;
+      ctx.beginPath();
+      ctx.arc(cx, cy + 40, 44, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#8d6e63';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + 16);
+    ctx.lineTo(cx, cy + 92);
+    ctx.moveTo(cx - 14, cy + 92);
+    ctx.lineTo(cx + 14, cy + 92);
+    ctx.stroke();
+    ctx.fillStyle = '#ff7597';
+    ctx.beginPath();
+    ctx.moveTo(cx - 11, cy + 32);
+    ctx.lineTo(cx + 11, cy + 32);
+    ctx.lineTo(cx + 26, cy + 80);
+    ctx.lineTo(cx - 26, cy + 80);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#ffd166';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 10, 18, 5, -0.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawCrownPedestal(cx, cy, glow) {
+    ctx.save();
+    drawRoundedRect(ctx, cx - 22, cy - 36, 44, 58, 8);
+    ctx.fillStyle = glow > 0.2 ? 'rgba(255, 242, 185, 0.85)' : 'rgba(235, 248, 255, 0.82)';
+    ctx.fill();
+    ctx.strokeStyle = '#d4a347';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.fillStyle = '#d62828';
+    drawRoundedRect(ctx, cx - 15, cy - 4, 30, 10, 4);
+    ctx.fill();
+    ctx.fillStyle = '#ffd700';
+    ctx.beginPath();
+    ctx.moveTo(cx - 12, cy - 4);
+    ctx.lineTo(cx - 15, cy - 20);
+    ctx.lineTo(cx - 6, cy - 12);
+    ctx.lineTo(cx, cy - 23);
+    ctx.lineTo(cx + 6, cy - 12);
+    ctx.lineTo(cx + 15, cy - 20);
+    ctx.lineTo(cx + 12, cy - 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawWaterFountain(cx, cy) {
+    ctx.save();
+    ctx.fillStyle = '#d9cfc1';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 20, 32, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#72efdd';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 18, 26, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#48cae4';
+    ctx.lineWidth = 2.5;
+    for (const dir of [-1, 1]) {
+      const h = 15 + Math.sin(timeSec * 6) * 3.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.quadraticCurveTo(cx + dir * 12, cy - h, cx + dir * 19, cy + 16);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawIceCreamStatue(cx, cy) {
+    ctx.save();
+    ctx.fillStyle = '#e09f3e';
+    ctx.beginPath();
+    ctx.moveTo(cx - 14, cy);
+    ctx.lineTo(cx + 14, cy);
+    ctx.lineTo(cx, cy + 40);
+    ctx.closePath();
+    ctx.fill();
+    const scoops = [[0, -5, '#fff1d0'], [-8, -15, '#ff9ebb'], [8, -15, '#80ed99'], [0, -25, '#ffd6e0']];
+    for (const s of scoops) {
+      ctx.fillStyle = s[2];
+      ctx.beginPath();
+      ctx.arc(cx + s[0], cy + s[1], 11, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawGachaponMachine(cx, cy) {
+    ctx.save();
+    drawRoundedRect(ctx, cx - 20, cy, 40, 44, 7);
+    ctx.fillStyle = '#ef476f';
+    ctx.fill();
+    ctx.fillStyle = '#ffd166';
+    ctx.beginPath();
+    ctx.arc(cx, cy + 18, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(220, 248, 255, 0.85)';
+    ctx.beginPath();
+    ctx.arc(cx, cy - 15, 21, 0, Math.PI * 2);
+    ctx.fill();
+    const caps = [[-8, -8, '#ffd166'], [7, -8, '#06d6a0'], [0, -18, '#118ab2'], [9, -19, '#ff7597']];
+    for (const cp of caps) {
+      ctx.fillStyle = cp[2];
+      ctx.beginPath();
+      ctx.arc(cx + cp[0], cy + cp[1], 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#ef476f';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(cx, cy - 15, 21, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawToyDisplayStand(cx, cy, glow) {
+    ctx.save();
+    drawRoundedRect(ctx, cx - 58, cy + 88, 116, 28, 8);
+    ctx.fillStyle = '#e6ccb2';
+    ctx.fill();
+    ctx.strokeStyle = '#d4a347';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Rocking horse & colorful toy train sitting on open display podium
+    const hx = cx - 24, hy = cy + 76;
+    ctx.strokeStyle = '#d62828';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(hx, hy - 10, 28, 0.45, Math.PI - 0.45);
+    ctx.stroke();
+    ctx.fillStyle = '#c68b59';
+    drawRoundedRect(ctx, hx - 15, hy - 18, 30, 14, 6);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(hx - 13, hy - 26, 7, 11, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    const tx = cx + 14, ty = cy + 80;
+    ctx.fillStyle = '#3a86ff';
+    drawRoundedRect(ctx, tx, ty - 14, 34, 18, 4);
+    ctx.fill();
+    ctx.fillStyle = '#ff595e';
+    drawRoundedRect(ctx, tx + 16, ty - 27, 18, 14, 3);
+    ctx.fill();
+    for (const wx of [tx + 8, tx + 26]) {
+      ctx.fillStyle = '#2b2d42';
+      ctx.beginPath();
+      ctx.arc(wx, ty + 6, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawTopiaryTree(cx, baseY) {
+    ctx.save();
+    ctx.fillStyle = '#c89f5d';
+    ctx.beginPath();
+    ctx.moveTo(cx - 15, baseY - 28);
+    ctx.lineTo(cx + 15, baseY - 28);
+    ctx.lineTo(cx + 11, baseY);
+    ctx.lineTo(cx - 11, baseY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#7f5539';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(cx, baseY - 28);
+    ctx.lineTo(cx, baseY - 78);
+    ctx.stroke();
+    ctx.fillStyle = '#52b788';
+    ctx.beginPath();
+    ctx.arc(cx, baseY - 52, 18, 0, Math.PI * 2);
+    ctx.arc(cx, baseY - 84, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawFullWidthQueueCarpet(glow) {
+    ctx.save();
+    // Grand Full-Width Red Velvet Promenade Carpet spanning x = 48 to 1280!
+    drawRoundedRect(ctx, 48, 668, 1260, 74, 18);
+    const cGrad = ctx.createLinearGradient(0, 668, 0, 742);
+    cGrad.addColorStop(0, '#d90429');
+    cGrad.addColorStop(1, '#9b001c');
+    ctx.fillStyle = cGrad;
+    ctx.fill();
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = '#ffd166';
+    ctx.stroke();
+
+    // Subtle directional chevrons woven into carpet pointing left toward the front spotlight mat
+    ctx.strokeStyle = 'rgba(255, 215, 110, 0.28)';
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    for (let cx = 310; cx < 1230; cx += 140) {
+      ctx.beginPath();
+      ctx.moveTo(cx + 16, 690);
+      ctx.lineTo(cx, 705);
+      ctx.lineTo(cx + 16, 720);
+      ctx.stroke();
+    }
+
+    // Large Glowing Golden Star Mat under the Front Passenger (x = 162, y = 712)!
+    const pulse = 1 + Math.sin(timeSec * 4.5) * 0.055;
+    ctx.save();
+    ctx.translate(QUEUE_SLOTS[0].x, 712);
+    ctx.scale(pulse, pulse * 0.44);
+    ctx.fillStyle = '#ffd166';
+    ctx.beginPath();
+    ctx.arc(0, 0, 72, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff9c4';
+    drawStarShape(ctx, 0, 0, 52, 24, 5);
+    ctx.fill();
+    ctx.restore();
+
+    // Low brass stanchions behind right half of carpet
+    const posts = [790, 950, 1110, 1255];
+    ctx.strokeStyle = '#b51737';
+    ctx.lineWidth = 4;
+    for (let i = 0; i < posts.length - 1; i++) {
+      ctx.beginPath();
+      ctx.moveTo(posts[i], 630);
+      ctx.quadraticCurveTo((posts[i] + posts[i + 1]) * 0.5, 650, posts[i + 1], 630);
+      ctx.stroke();
+    }
+    for (const px of posts) {
+      ctx.fillStyle = '#d4a347';
+      ctx.fillRect(px - 2.5, 624, 5, 44);
+      ctx.beginPath();
+      ctx.arc(px, 622, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 12. SLIM, BRIGHT TOP-RIGHT STAR RIBBON & LARGE GOLDEN STARS (Defect 3 Fix)
+  // =========================================================================
+  function drawBrightStarRibbon() {
+    ctx.save();
+    const visibleRows = goldenStars.length > 8 ? 2 : 1;
+    const ribH = visibleRows === 2 ? 92 : 52;
+
+    // Airy, bright translucent ivory-gold pill ribbon (thin & bright!)
+    drawRoundedRect(ctx, 882, 12, 384, ribH, 26);
+    const rg = ctx.createLinearGradient(882, 12, 882, 12 + ribH);
+    rg.addColorStop(0, 'rgba(255, 253, 242, 0.90)');
+    rg.addColorStop(1, 'rgba(255, 238, 186, 0.88)');
+    ctx.fillStyle = rg;
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#f4b942';
+    ctx.stroke();
+
+    // Subtle golden star outlines when empty
+    if (goldenStars.length === 0) {
+      ctx.strokeStyle = 'rgba(244, 185, 66, 0.45)';
+      ctx.lineWidth = 2.5;
+      for (let i = 0; i < 4; i++) {
+        drawStarShape(ctx, 1228 - i * 46, 38, 19, 8.8, 5);
+        ctx.stroke();
+      }
+    }
+
+    // Draw BIG sparkling Golden Stars!
+    for (let i = 0; i < goldenStars.length; i++) {
+      const st = goldenStars[i];
+      if (st.t < 0) continue;
+      ctx.save();
+      ctx.translate(st.x, st.y);
+      const sc = (st.landed ? 1 : 1.3) + st.pulse * 0.45 + Math.sin(timeSec * 3.2 + i) * 0.05;
+      ctx.scale(sc, sc);
+      ctx.rotate(st.landed ? Math.sin(timeSec * 2 + i) * 0.08 : st.rot);
+
+      ctx.shadowColor = 'rgba(255, 183, 3, 0.55)';
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = '#ffd700';
+      drawStarShape(ctx, 0, 0, 22, 10.2, 5);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = '#f77f00';
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      drawStarShape(ctx, -3, -3, 8, 3.5, 5);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 13. WAITING BENCH & LOUNGE (Left Midground)
+  // =========================================================================
+  function drawWaitingLoungeAndBench() {
+    for (const p of loungeCrowd) {
+      drawPassengerCharacter(ctx, p, p.x, p.y, 0.68, false, false);
+    }
+
+    ctx.save();
+    const shakeX = benchRejectShake > 0 ? Math.sin(timeSec * 45) * 8 * benchRejectShake : 0;
+    ctx.translate(shakeX, 0);
+
+    const emptyIdx = benchSeats.findIndex(s => s === null);
+    const hoveringBench = dragPassenger && dragX < 395 && dragY > 230 && dragY < 535;
+    if (hoveringBench && emptyIdx !== -1) {
+      ctx.fillStyle = 'rgba(72, 202, 228, 0.28)';
+      drawRoundedRect(ctx, BENCH.x - 10, BENCH.y - 18, BENCH.w + 20, BENCH.h + 30, 22);
+      ctx.fill();
+    }
+
+    // Bright pastel awning above bench
+    const awX = BENCH.x - 4, awY = BENCH.y - 34, awW = BENCH.w + 8;
+    const sw = awW / 8;
+    for (let i = 0; i < 8; i++) {
+      ctx.fillStyle = i % 2 === 0 ? '#48cae4' : '#ffffff';
+      ctx.fillRect(awX + i * sw, awY, sw, 20);
+      ctx.beginPath();
+      ctx.arc(awX + i * sw + sw * 0.5, awY + 20, sw * 0.5, 0, Math.PI);
+      ctx.fill();
+    }
+
+    // Light oak bench backrest & seat
+    ctx.fillStyle = '#c68b59';
+    drawRoundedRect(ctx, BENCH.x + 8, BENCH.y + 18, BENCH.w - 16, 44, 12);
+    ctx.fill();
+    ctx.fillStyle = '#ddb892';
+    drawRoundedRect(ctx, BENCH.x, BENCH.y + 58, BENCH.w, 20, 8);
+    ctx.fill();
+    ctx.fillStyle = '#8d5b4c';
+    ctx.fillRect(BENCH.x + 22, BENCH.y + 76, 13, 24);
+    ctx.fillRect(BENCH.x + BENCH.w - 35, BENCH.y + 76, 13, 24);
+
+    // 3 Skip Cushions
+    for (let i = 0; i < MAX_SKIPS; i++) {
+      const c = BENCH.cushions[i];
+      const occupied = benchSeats[i] !== null;
+      const isNextEmpty = i === emptyIdx;
+      ctx.save();
+      ctx.translate(c.x, c.y - 16);
+
+      if (!occupied && (dragPassenger || isNextEmpty)) {
+        const glow = dragPassenger ? 0.5 + Math.sin(timeSec * 7) * 0.2 : 0.2;
+        ctx.fillStyle = `rgba(72, 202, 228, ${glow})`;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 44, 16, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = occupied ? '#cbd5e1' : '#38bdf8';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 36, 11, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+
+      if (dragPassenger && isNextEmpty) {
+        const ay = -34 + Math.sin(timeSec * 8) * 5;
+        ctx.fillStyle = '#0284c7';
+        ctx.beginPath();
+        ctx.moveTo(-13, ay - 10);
+        ctx.lineTo(13, ay - 10);
+        ctx.lineTo(0, ay + 7);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    for (let i = 0; i < MAX_SKIPS; i++) {
+      const p = benchSeats[i];
+      if (p) {
+        drawPassengerCharacter(ctx, p, p.x, p.y, 0.82, false, false);
+      }
+    }
+
+    if (emptyIdx === -1 && (dragPassenger || benchRejectShake > 0)) {
+      const bx = BENCH.x + BENCH.w * 0.5;
+      const by = BENCH.y - 16;
+      ctx.strokeStyle = '#ef476f';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(bx, by, 22, 0, Math.PI * 2);
+      ctx.moveTo(bx - 15, by - 15);
+      ctx.lineTo(bx + 15, by + 15);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 14. BRIGHT GLASS ELEVATOR, CLEAR SINKING GAUGE & THICK SPRINGS (Defect 2 Fix)
+  // =========================================================================
+  function drawElevatorAndButton(light) {
+    const ratio = currentWeight / effectiveLimit;
+    const shiverX = (phase === 'PLAY' && ratio > 0.72)
+      ? Math.sin(timeSec * (26 + ratio * 22)) * Math.min(4.5, (ratio - 0.72) * 8.5)
+      : 0;
+    const cabinX = ELEV.cx - ELEV.cabinW * 0.5 + shiverX;
+    const cabinY = ELEV.baseTopY + sinkPx + cabinLiftY;
+    const restBottomY = ELEV.baseTopY + ELEV.cabinH;
+    const currBottomY = cabinY + ELEV.cabinH;
+
+    ctx.save();
+
+    // 1. Bright Glass & Brass Observation Shaft (NOT a dark box — airy crystal glass!)
+    const shaftX = ELEV.cx - ELEV.cabinW * 0.5 - 26;
+    const shaftW = ELEV.cabinW + 52;
+    const shaftH = ELEV.shaftBottom - ELEV.shaftTop;
+    drawRoundedRect(ctx, shaftX, ELEV.shaftTop, shaftW, shaftH, 18);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+    ctx.fill();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = giriStreak > 0 ? '#ffb703' : '#d4a347';
+    ctx.stroke();
+
+    // Recessed Spring Pit at bottom of shaft (shows uncompressed baseline vs sunk depth!)
+    const pitTopY = restBottomY;
+    const pitH = ELEV.shaftBottom - pitTopY - 6;
+    drawRoundedRect(ctx, shaftX + 8, pitTopY, shaftW - 16, pitH, 10);
+    ctx.fillStyle = 'rgba(43, 45, 66, 0.16)';
+    ctx.fill();
+
+    // 2. VISUAL SINKING REFERENCE MARKERS & DANGER ZONE ON BOTH SIDES OF SHAFT
+    // Dashed golden baseline showing original 0-load floor height
+    ctx.save();
+    ctx.setLineDash([8, 6]);
+    ctx.strokeStyle = 'rgba(180, 120, 30, 0.65)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(shaftX + 10, restBottomY);
+    ctx.lineTo(shaftX + shaftW - 10, restBottomY);
+    ctx.stroke();
+    ctx.restore();
+
+    // Danger red-striped bumper zone at the bottom of the spring pit (100% limit level!)
+    const limitFloorY = restBottomY + (giriStreak * 8) + 102;
+    const dangerY = Math.min(ELEV.shaftBottom - 20, limitFloorY);
+    ctx.fillStyle = ratio > 0.82 ? 'rgba(239, 71, 111, 0.45)' : 'rgba(239, 71, 111, 0.24)';
+    ctx.fillRect(shaftX + 10, dangerY, shaftW - 20, ELEV.shaftBottom - 8 - dangerY);
+
+    // Side visual compression brackets showing exactly how far the cabin has sunk!
+    if (sinkPx > 3 && cabinLiftY === 0) {
+      for (const side of [-1, 1]) {
+        const gx = ELEV.cx + side * (ELEV.cabinW * 0.5 + 14);
+        ctx.strokeStyle = ratio > 0.80 ? '#ef476f' : '#fb8500';
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(gx, restBottomY);
+        ctx.lineTo(gx, currBottomY);
+        ctx.stroke();
+        // Downward arrow tip
+        ctx.fillStyle = ratio > 0.80 ? '#ef476f' : '#fb8500';
+        ctx.beginPath();
+        ctx.moveTo(gx - 7, currBottomY - 8);
+        ctx.lineTo(gx + 7, currBottomY - 8);
+        ctx.lineTo(gx, currBottomY + 3);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Steel guide rails & top pulley wheels + taut cables
+    ctx.fillStyle = 'rgba(120, 130, 150, 0.45)';
+    ctx.fillRect(ELEV.cx - ELEV.cabinW * 0.5 - 8, ELEV.shaftTop + 10, 6, shaftH - 20);
+    ctx.fillRect(ELEV.cx + ELEV.cabinW * 0.5 + 2, ELEV.shaftTop + 10, 6, shaftH - 20);
+
+    for (const dx of [-95, 95]) {
+      const px = ELEV.cx + dx;
+      const py = ELEV.shaftTop + 20;
+      ctx.strokeStyle = ratio > 0.8 ? '#e85d04' : '#6c757d';
+      ctx.lineWidth = ratio > 0.8 ? 5 : 3.5;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + shiverX, Math.max(py, cabinY));
+      ctx.stroke();
+
+      ctx.fillStyle = '#8d99ae';
+      ctx.beginPath();
+      ctx.arc(px, py, 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath();
+      ctx.arc(px, py, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 3. THICK, HIGH-CONTRAST COILED SPRINGS UNDER CABIN (Visibly squash & turn orange/red!)
+    if (cabinLiftY > -30) {
+      const springTop = currBottomY;
+      const pitFloor = ELEV.shaftBottom - 10;
+      const springH = Math.max(18, pitFloor - springTop);
+      let springCol = '#0096c7';
+      if (ratio > 0.92) springCol = '#e63946';
+      else if (ratio > 0.72) springCol = '#f77f00';
+      else if (giriStreak > 0) springCol = '#ffb703';
+
+      // Heavy steel base plate
+      ctx.fillStyle = '#6c757d';
+      drawRoundedRect(ctx, ELEV.cx - 175, pitFloor - 4, 350, 8, 4);
+      ctx.fill();
+
+      for (const sxOff of [-138, -46, 46, 138]) {
+        const sx = ELEV.cx + sxOff + shiverX * 0.5;
+        // Widening bulge as spring compresses!
+        const bulge = 17 + Math.min(11, sinkPx * 0.09);
+        const coils = 5;
+
+        // Dark outline for crisp contrast
+        for (let pass = 0; pass < 2; pass++) {
+          ctx.strokeStyle = pass === 0 ? '#2b2d42' : springCol;
+          ctx.lineWidth = pass === 0 ? 11 : 7;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(sx, pitFloor - 2);
+          for (let c = 0; c < coils; c++) {
+            const yA = pitFloor - 2 - ((c + 0.25) / coils) * (springH - 4);
+            const yB = pitFloor - 2 - ((c + 0.75) / coils) * (springH - 4);
+            ctx.lineTo(sx - bulge, yA);
+            ctx.lineTo(sx + bulge, yB);
+          }
+          ctx.lineTo(sx, springTop + 2);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Clip cabin movement to shaft opening
+    ctx.save();
+    drawRoundedRect(ctx, shaftX + 4, ELEV.shaftTop + 4, shaftW - 8, shaftH - 8, 14);
+    ctx.clip();
+
+    // Streak Golden Crown Weights sitting on Cabin Roof when Giri-Giri streak > 0
+    if (giriStreak > 0) {
+      for (let g = 0; g < giriStreak; g++) {
+        const wx = ELEV.cx + shiverX + (g - (giriStreak - 1) * 0.5) * 48;
+        const wy = cabinY - 6;
+        ctx.fillStyle = '#ffd700';
+        ctx.beginPath();
+        ctx.moveTo(wx - 17, wy);
+        ctx.lineTo(wx - 21, wy - 21);
+        ctx.lineTo(wx - 9, wy - 11);
+        ctx.lineTo(wx, wy - 25);
+        ctx.lineTo(wx + 9, wy - 11);
+        ctx.lineTo(wx + 21, wy - 21);
+        ctx.lineTo(wx + 17, wy);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#d97706';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      }
+    }
+
+    // 4. BRIGHT, AIRY PANORAMIC GLASS ELEVATOR CABIN (Never an empty brown box!)
+    const isGoldGlow = (phase === 'POSE_SNAP' || phase === 'ASCENDING') && judgeOutcome === 'GIRI';
+    drawRoundedRect(ctx, cabinX, cabinY, ELEV.cabinW, ELEV.cabinH, 14);
+    const cabGrad = ctx.createLinearGradient(0, cabinY, 0, cabinY + ELEV.cabinH);
+    if (isGoldGlow) {
+      cabGrad.addColorStop(0, '#fffbeb');
+      cabGrad.addColorStop(1, '#fde68a');
+    } else {
+      cabGrad.addColorStop(0, 'rgba(255, 253, 247, 0.94)');
+      cabGrad.addColorStop(0.75, 'rgba(240, 249, 255, 0.92)');
+      cabGrad.addColorStop(1, 'rgba(254, 243, 199, 0.96)');
+    }
+    ctx.fillStyle = cabGrad;
+    ctx.fill();
+
+    // Welcome green glow when dragging a passenger over the elevator
+    const hoveringCabin = dragPassenger &&
+      Math.abs(dragX - ELEV.cx) < ELEV.cabinW * 0.62 &&
+      dragY > ELEV.shaftTop - 20 && dragY < ELEV.shaftBottom + 30;
+    if (hoveringCabin) {
+      ctx.fillStyle = 'rgba(110, 231, 183, 0.42)';
+      ctx.fill();
+    }
+
+    // Scenic glass back-window frame & polished golden handrail + bright checkered floor
+    ctx.strokeStyle = 'rgba(212, 163, 71, 0.45)';
+    ctx.lineWidth = 2.5;
+    drawRoundedRect(ctx, cabinX + 16, cabinY + 26, ELEV.cabinW - 32, ELEV.cabinH - 76, 10);
+    ctx.stroke();
+
+    // Golden handrail
+    ctx.fillStyle = '#f4b942';
+    drawRoundedRect(ctx, cabinX + 14, cabinY + ELEV.cabinH - 86, ELEV.cabinW - 28, 8, 4);
+    ctx.fill();
+
+    // Bright warm floor platform inside cabin so standing feet & cargo pop clearly!
+    ctx.fillStyle = '#f3d5b5';
+    ctx.fillRect(cabinX + 8, cabinY + ELEV.cabinH - 36, ELEV.cabinW - 16, 28);
+    ctx.strokeStyle = '#d4a347';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cabinX + 8, cabinY + ELEV.cabinH - 36);
+    ctx.lineTo(cabinX + ELEV.cabinW - 8, cabinY + ELEV.cabinH - 36);
+    ctx.stroke();
+
+    // Warm ceiling dome lamp
+    ctx.fillStyle = '#fff3b0';
+    ctx.beginPath();
+    ctx.arc(cabinX + ELEV.cabinW * 0.5, cabinY + 8, 42, 0, Math.PI);
+    ctx.fill();
+
+    // Friendly invite arrow inside empty/open cabin when dragging
+    if (dragPassenger) {
+      const ay = cabinY + 72 + Math.sin(timeSec * 8) * 7;
+      ctx.fillStyle = '#16a34a';
+      ctx.beginPath();
+      ctx.moveTo(ELEV.cx - 22, ay - 15);
+      ctx.lineTo(ELEV.cx + 22, ay - 15);
+      ctx.lineTo(ELEV.cx, ay + 12);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 5. BOARDED PASSENGERS STANDING LARGE & SIDE-BY-SIDE INSIDE THE CABIN!
+    const floorBaseY = cabinY + ELEV.cabinH - 18;
+    const isTumbling = phase === 'BUZZER_TUMBLE';
+    const isCheering = phase === 'POSE_SNAP';
+    const crewScale = cabinCrew.length >= 5 ? 0.84 : cabinCrew.length === 4 ? 0.90 : 0.96;
+    for (let i = 0; i < cabinCrew.length; i++) {
+      const p = cabinCrew[i];
+      const hopY = -Math.sin(p.hopAnim * Math.PI) * 28;
+      const px = cabinX + ELEV.cabinW * 0.5 + p.cabinX;
+      const py = floorBaseY + p.cabinY + hopY;
+      drawPassengerCharacter(ctx, p, px, py, crewScale, isCheering, isTumbling);
+    }
+
+    // 6. Sliding Double Glass-and-Brass Doors (even when closing, upper glass lets you see inside!)
+    if (doorCloseRatio > 0.005) {
+      const halfW = (ELEV.cabinW * 0.5) * doorCloseRatio;
+      for (const dx of [cabinX, cabinX + ELEV.cabinW - halfW]) {
+        ctx.fillStyle = isGoldGlow ? 'rgba(255, 215, 0, 0.88)' : 'rgba(225, 180, 92, 0.88)';
+        ctx.fillRect(dx, cabinY + 6, halfW, ELEV.cabinH - 12);
+        if (halfW > 36) {
+          ctx.fillStyle = 'rgba(235, 250, 255, 0.55)';
+          drawRoundedRect(ctx, dx + 12, cabinY + 28, halfW - 24, ELEV.cabinH - 105, 8);
+          ctx.fill();
+        }
+        ctx.strokeStyle = '#9c7132';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(dx, cabinY + 6, halfW, ELEV.cabinH - 12);
+      }
+    }
+
+    // Cabin outer golden frame & expressive Elevator Crest Face
+    drawRoundedRect(ctx, cabinX, cabinY, ELEV.cabinW, ELEV.cabinH, 14);
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = isGoldGlow ? '#ffd700' : (ratio > 0.85 ? '#f77f00' : '#d4a347');
+    ctx.stroke();
+
+    drawElevatorFace(cabinX + ELEV.cabinW * 0.5, cabinY + 8, ratio);
+    ctx.restore(); // end shaft clip
+
+    // Top beacon lamp on shaft arch
+    const lampX = ELEV.cx;
+    const lampY = ELEV.shaftTop - 6;
+    ctx.fillStyle = '#c89f5d';
+    drawRoundedRect(ctx, lampX - 28, lampY - 7, 56, 14, 6);
+    ctx.fill();
+    let lampCol = '#fff8dc';
+    if (phase === 'BUZZER_TUMBLE') {
+      lampCol = Math.sin(timeSec * 24) > 0 ? '#ff4d6d' : '#ffb703';
+    } else if (phase === 'POSE_SNAP' || phase === 'ASCENDING') {
+      lampCol = judgeOutcome === 'GIRI' ? '#ffd700' : '#52b788';
+    }
+    ctx.fillStyle = lampCol;
+    ctx.beginPath();
+    ctx.arc(lampX, lampY - 7, 15, Math.PI, 0);
+    ctx.fill();
+
+    // Comic creak sound illustrations around elevator
+    drawCreakIllustrations();
+    ctx.restore();
+
+    // Big Door-Close Button
+    drawCloseDoorButton();
+  }
+
+  function drawElevatorFace(cx, cy, ratio) {
+    ctx.save();
+    ctx.fillStyle = '#ffd166';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 23, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#9c7132';
+    ctx.stroke();
+
+    ctx.strokeStyle = '#3d2c2e';
+    ctx.fillStyle = '#3d2c2e';
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = 'round';
+
+    if (phase === 'BUZZER_TUMBLE') {
+      for (const side of [-8, 8]) {
+        ctx.beginPath();
+        ctx.arc(cx + side, cy - 3, 4.5, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#e63946';
+      ctx.beginPath();
+      ctx.arc(cx, cy + 5, 7, 0, Math.PI);
+      ctx.fill();
+    } else if ((phase === 'POSE_SNAP' || phase === 'ASCENDING') && judgeOutcome === 'GIRI') {
+      ctx.fillStyle = '#ff9f1c';
+      drawStarShape(ctx, cx - 8, cy - 3, 6, 2.5, 5);
+      ctx.fill();
+      drawStarShape(ctx, cx + 8, cy - 3, 6, 2.5, 5);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(cx, cy + 5, 6, 0, Math.PI);
+      ctx.stroke();
+    } else if (ratio > 0.72) {
+      ctx.beginPath();
+      ctx.moveTo(cx - 12, cy - 6);
+      ctx.lineTo(cx - 5, cy - 2);
+      ctx.lineTo(cx - 12, cy + 2);
+      ctx.moveTo(cx + 12, cy - 6);
+      ctx.lineTo(cx + 5, cy - 2);
+      ctx.lineTo(cx + 12, cy + 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - 8, cy + 9);
+      ctx.quadraticCurveTo(cx - 4, cy + 5, cx, cy + 9);
+      ctx.quadraticCurveTo(cx + 4, cy + 13, cx + 8, cy + 9);
+      ctx.stroke();
+      const dropY = cy - 11 + ((timeSec * 22) % 10);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(cx + 20, dropY, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.arc(cx - 7.5, cy - 3, 3, 0, Math.PI * 2);
+      ctx.arc(cx + 7.5, cy - 3, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(cx, cy + 4, 6, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawCreakIllustrations() {
+    for (const s of creakSymbols) {
+      const p = s.life / s.maxLife;
+      const alpha = Math.sin(p * Math.PI);
+      ctx.save();
+      ctx.translate(s.x, s.y - p * 12);
+      ctx.scale(s.scale, s.scale);
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = '#f77f00';
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      if (s.kind === 'zigzag') {
+        ctx.beginPath();
+        ctx.moveTo(-13 * s.side, -11);
+        ctx.lineTo(0, -3);
+        ctx.lineTo(-9 * s.side, 4);
+        ctx.lineTo(9 * s.side, 13);
+        ctx.stroke();
+      } else if (s.kind === 'wave') {
+        for (let r = 10; r <= 19; r += 9) {
+          ctx.beginPath();
+          if (s.side < 0) ctx.arc(8, 0, r, Math.PI * 0.72, Math.PI * 1.28);
+          else ctx.arc(-8, 0, r, -Math.PI * 0.28, Math.PI * 0.28);
+          ctx.stroke();
+        }
+      } else {
+        ctx.strokeStyle = '#ffb703';
+        for (let k = 0; k < 4; k++) {
+          const a = (k / 4) * Math.PI + 0.3;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * -10, Math.sin(a) * -10);
+          ctx.lineTo(Math.cos(a) * 10, Math.sin(a) * 10);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawCloseDoorButton() {
+    const enabled = phase === 'PLAY' && cabinCrew.length > 0;
+    const pulse = enabled ? 1 + Math.sin(timeSec * 5) * 0.055 : 1 - emptyBtnBounce * 0.08;
+
+    ctx.save();
+    ctx.fillStyle = '#b08948';
+    ctx.fillRect(CLOSE_BTN.x - 11, CLOSE_BTN.y + 45, 22, 130);
+    ctx.beginPath();
+    ctx.ellipse(CLOSE_BTN.x, 480, 36, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(CLOSE_BTN.x, CLOSE_BTN.y);
+    ctx.scale(pulse, pulse);
+
+    if (enabled) {
+      ctx.fillStyle = 'rgba(56, 176, 0, 0.28)';
+      ctx.beginPath();
+      ctx.arc(0, 0, CLOSE_BTN.r + 15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = '#d4a347';
+    ctx.beginPath();
+    ctx.arc(0, 4, CLOSE_BTN.r + 6, 0, Math.PI * 2);
+    ctx.fill();
+
+    const bGrad = ctx.createRadialGradient(-16, -18, 6, 0, 0, CLOSE_BTN.r);
+    if (enabled) {
+      bGrad.addColorStop(0, '#80ed99');
+      bGrad.addColorStop(0.65, '#38b000');
+      bGrad.addColorStop(1, '#007200');
+    } else {
+      bGrad.addColorStop(0, '#cbd5e1');
+      bGrad.addColorStop(1, '#94a3b8');
+    }
+    ctx.fillStyle = bGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, CLOSE_BTN.r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-5, -25);
+    ctx.lineTo(-5, 25);
+    ctx.moveTo(5, -25);
+    ctx.lineTo(5, 25);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-32, -17);
+    ctx.lineTo(-13, 0);
+    ctx.lineTo(-32, 17);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(32, -17);
+    ctx.lineTo(13, 0);
+    ctx.lineTo(32, 17);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 15. SUPERSIZED PASSENGERS & UNMISTAKABLE CARGO DRAWINGS (Defect 1 Fix)
+  // =========================================================================
+  function drawPassengerCharacter(c, p, x, y, scaleMul = 1, cheering = false, tumbling = false) {
+    const t = p.type;
+    const strain = t.strain || 0; // 0: breezy, 1: medium effort, 2: heavy knees-bent sweat!
+    const bobSpd = strain === 2 ? 2.6 : 4.2;
+    const bobAmp = strain === 2 ? 3.8 : 2.5;
+    const bob = tumbling ? 0 : Math.sin(timeSec * bobSpd + p.bobPhase) * bobAmp;
+
+    c.save();
+    c.translate(x, y);
+    c.scale(scaleMul, scaleMul);
+
+    // Wide ground shadow proportional to cargo weight!
+    const shadowRx = 26 + t.weight * 0.65;
+    c.fillStyle = 'rgba(30, 20, 40, 0.24)';
+    c.beginPath();
+    c.ellipse(0, 5, shadowRx, 9 + strain * 2, 0, 0, Math.PI * 2);
+    c.fill();
+
+    if (tumbling) {
+      const wig = Math.sin(timeSec * 22 + p.bobPhase) * 0.14;
+      c.translate(0, -36);
+      c.rotate(p.tumbleAngle + wig);
+      c.translate(0, 36);
+    }
+
+    // Draw oversized back/side cargo FIRST so it looms large & clear!
+    drawCargoBehind(c, t.id, bob);
+
+    // Draw character body (shifted slightly left when carrying giant right-side cargo so NOTHING is hidden!)
+    const personShiftX = (t.id === 'mover_fridge' || t.id === 'mover_piano' || t.id === 'mover_sofa' || t.id === 'grocer_rice3' || t.id === 'musician_tuba') ? -24 : 0;
+    c.save();
+    c.translate(personShiftX, 0);
+    c.scale(t.bodyScale, t.bodyScale);
+    const py = bob + (strain === 2 && !cheering ? 5 : 0);
+
+    // Legs (visibly bent knees under heavy cargo!)
+    c.strokeStyle = '#3d2c2e';
+    c.lineWidth = 6.5;
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+    const kick = tumbling ? Math.sin(timeSec * 26 + p.bobPhase) * 8 : 0;
+    c.beginPath();
+    if (strain === 2 && !tumbling && !cheering) {
+      c.moveTo(-9, -22 + py);
+      c.lineTo(-15, -10 + py * 0.5);
+      c.lineTo(-10, 0);
+      c.moveTo(9, -22 + py);
+      c.lineTo(15, -10 + py * 0.5);
+      c.lineTo(10, 0);
+    } else {
+      c.moveTo(-9, -22 + py);
+      c.lineTo(-10 - kick, 0);
+      c.moveTo(9, -22 + py);
+      c.lineTo(10 + kick, 0);
+    }
+    c.stroke();
+
+    // Torso
+    c.fillStyle = t.outfit;
+    drawRoundedRect(c, -18, -64 + py, 36, 44, 14);
+    c.fill();
+
+    // Arms
+    c.strokeStyle = t.outfit;
+    c.lineWidth = 7.5;
+    c.beginPath();
+    if (cheering || tumbling) {
+      c.moveTo(-16, -54 + py);
+      c.lineTo(-28, -78 + py);
+      c.moveTo(16, -54 + py);
+      c.lineTo(28, -78 + py);
+    } else if (personShiftX < 0) {
+      // Both arms bracing giant cargo on their right!
+      c.moveTo(12, -54 + py);
+      c.lineTo(30, -58 + py);
+      c.moveTo(12, -40 + py);
+      c.lineTo(30, -42 + py);
+    } else {
+      c.moveTo(-16, -54 + py);
+      c.lineTo(-25, -34 + py);
+      c.moveTo(16, -54 + py);
+      c.lineTo(23, -34 + py);
+    }
+    c.stroke();
+
+    // Head
+    c.fillStyle = t.skin;
+    c.beginPath();
+    c.arc(0, -80 + py, 17, 0, Math.PI * 2);
+    c.fill();
+
+    // Hair & Hats
+    c.fillStyle = t.hair;
+    c.beginPath();
+    c.arc(0, -84 + py, 17.5, Math.PI, 0);
+    c.fill();
+    if (t.id === 'chef_cake') {
+      c.fillStyle = '#ffffff';
+      c.beginPath();
+      c.arc(0, -100 + py, 13, 0, Math.PI * 2);
+      c.fill();
+    } else if (t.id === 'gardener_palm') {
+      c.fillStyle = '#e9c46a';
+      c.beginPath();
+      c.ellipse(0, -94 + py, 24, 6, 0, 0, Math.PI * 2);
+      c.fill();
+    } else if (t.id === 'delivery_cart') {
+      c.fillStyle = '#1d3557';
+      c.beginPath();
+      c.arc(0, -86 + py, 17, Math.PI, 0);
+      c.fillRect(-22, -89 + py, 22, 5);
+    }
+
+    // Rosy cheeks (flushed deeper when carrying heavy cargo!)
+    c.fillStyle = strain === 2 ? 'rgba(255, 75, 110, 0.62)' : 'rgba(255, 105, 135, 0.45)';
+    c.beginPath();
+    c.arc(-10, -76 + py, 4, 0, Math.PI * 2);
+    c.arc(10, -76 + py, 4, 0, Math.PI * 2);
+    c.fill();
+
+    // Facial expressions: Heavy carriers puff & sweat so 5yo reads weight immediately!
+    c.strokeStyle = '#2b2129';
+    c.fillStyle = '#2b2129';
+    c.lineWidth = 2.2;
+    if (cheering || tumbling) {
+      c.beginPath();
+      c.arc(-6, -82 + py, 3.5, Math.PI * 1.1, Math.PI * 1.9);
+      c.arc(6, -82 + py, 3.5, Math.PI * 1.1, Math.PI * 1.9);
+      c.stroke();
+      c.fillStyle = '#e63946';
+      c.beginPath();
+      c.arc(0, -75 + py, 5.5, 0, Math.PI);
+      c.fill();
+    } else if (strain === 2) {
+      // Straining > < eyes + gritted effort mouth + animated blue sweat drops!
+      c.beginPath();
+      c.moveTo(-10, -85 + py);
+      c.lineTo(-5, -82 + py);
+      c.lineTo(-10, -79 + py);
+      c.moveTo(10, -85 + py);
+      c.lineTo(5, -82 + py);
+      c.lineTo(10, -79 + py);
+      c.stroke();
+      c.beginPath();
+      c.moveTo(-6, -73 + py);
+      c.quadraticCurveTo(0, -76 + py, 6, -73 + py);
+      c.stroke();
+      // Animated sweat droplet
+      const swY = -92 + py + ((timeSec * 18 + p.bobPhase) % 12);
+      c.fillStyle = '#38bdf8';
+      c.beginPath();
+      c.arc(-19, swY, 3.6, 0, Math.PI * 2);
+      c.fill();
+    } else {
+      c.beginPath();
+      c.arc(-6, -82 + py, 2.3, 0, Math.PI * 2);
+      c.arc(6, -82 + py, 2.3, 0, Math.PI * 2);
+      c.fill();
+      c.beginPath();
+      c.arc(0, -76 + py, 4.5, 0.15 * Math.PI, 0.85 * Math.PI);
+      c.stroke();
+    }
+    c.restore();
+
+    // Draw oversized front/held cargo!
+    drawCargoFront(c, t.id, bob);
+
+    if (tumbling) {
+      c.fillStyle = '#ffd700';
+      const orbit = timeSec * 7 + p.bobPhase;
+      drawStarShape(c, Math.cos(orbit) * 26, -112 + Math.sin(orbit) * 8, 8, 3.6, 5);
+      c.fill();
+    }
+
+    c.restore();
+  }
+
+  function drawRiceSack(c, x, y, w, h) {
+    c.save();
+    c.translate(x, y);
+    // Bulging straw/burlap rice俵/sack
+    drawRoundedRect(c, -w * 0.5, -h * 0.5, w, h, 11);
+    c.fillStyle = '#eac784';
+    c.fill();
+    c.strokeStyle = '#9c6f2f';
+    c.lineWidth = 2.6;
+    c.stroke();
+    // Tied ends & red-gold belly band + golden rice stalks icon
+    c.strokeStyle = '#d62828';
+    c.lineWidth = 3.5;
+    c.beginPath();
+    c.moveTo(-w * 0.46, 0);
+    c.lineTo(w * 0.46, 0);
+    c.stroke();
+    c.fillStyle = '#fff3b0';
+    c.beginPath();
+    c.arc(0, 0, 8, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = '#f59e0b';
+    c.beginPath();
+    c.ellipse(-3, -1, 4.5, 2.4, -0.5, 0, Math.PI * 2);
+    c.ellipse(3, -1, 4.5, 2.4, 0.5, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  }
+
+  function drawCargoBehind(c, id, bob) {
+    if (id === 'mover_fridge') {
+      // MASSIVE 2-Door Family Refrigerator towering beside the mover!
+      c.save();
+      c.translate(28, bob * 0.6);
+      drawRoundedRect(c, -34, -152, 74, 150, 10);
+      const fg = c.createLinearGradient(-34, -152, 40, -2);
+      fg.addColorStop(0, '#e0fbfc');
+      fg.addColorStop(0.5, '#98f5e1');
+      fg.addColorStop(1, '#52b788');
+      c.fillStyle = fg;
+      c.fill();
+      c.lineWidth = 3.5;
+      c.strokeStyle = '#2d6a4f';
+      c.stroke();
+      // Gloss highlight
+      c.fillStyle = 'rgba(255,255,255,0.45)';
+      c.fillRect(-26, -144, 12, 134);
+      // Freezer split line & long silver handles
+      c.beginPath();
+      c.moveTo(-34, -92);
+      c.lineTo(40, -92);
+      c.stroke();
+      c.fillStyle = '#495057';
+      drawRoundedRect(c, -26, -132, 7, 30, 3);
+      c.fill();
+      drawRoundedRect(c, -26, -78, 7, 46, 3);
+      c.fill();
+      // Cute fruit & star magnets
+      c.fillStyle = '#ff595e';
+      c.beginPath();
+      c.arc(16, -120, 7, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#ffd166';
+      drawStarShape(c, 20, -64, 8, 3.6, 5);
+      c.fill();
+      c.restore();
+    } else if (id === 'mover_piano') {
+      // MASSIVE Glossy Black Grand Piano with propped lid, gold harp & wide keyboard!
+      c.save();
+      c.translate(30, bob * 0.5);
+      // Raised diagonal grand piano wing lid!
+      c.fillStyle = '#11161d';
+      c.beginPath();
+      c.moveTo(-36, -106);
+      c.lineTo(44, -156);
+      c.lineTo(50, -106);
+      c.closePath();
+      c.fill();
+      // Gold prop stick & harp shine
+      c.strokeStyle = '#ffd700';
+      c.lineWidth = 3;
+      ctx.beginPath();
+      c.moveTo(34, -106);
+      c.lineTo(38, -148);
+      c.stroke();
+      // Main grand piano body
+      drawRoundedRect(c, -38, -108, 92, 68, 10);
+      c.fillStyle = '#1f242d';
+      c.fill();
+      c.strokeStyle = '#ffd700';
+      c.lineWidth = 2.5;
+      c.stroke();
+      // Thick legs & brass casters + golden pedals
+      c.fillStyle = '#1f242d';
+      c.fillRect(-30, -40, 10, 38);
+      c.fillRect(36, -40, 10, 38);
+      c.fillStyle = '#ffd700';
+      c.fillRect(0, -40, 12, 34);
+      c.fillRect(-4, -8, 20, 6);
+      // Wide dramatic black & white 88-key keyboard!
+      drawRoundedRect(c, -42, -74, 94, 20, 4);
+      c.fillStyle = '#ffffff';
+      c.fill();
+      c.strokeStyle = '#111';
+      c.lineWidth = 2;
+      c.stroke();
+      c.fillStyle = '#111111';
+      for (let kx = -35; kx < 44; kx += 10) {
+        c.fillRect(kx, -74, 5.5, 11);
+      }
+      c.restore();
+    } else if (id === 'mover_sofa') {
+      // HUGE Royal Velvet 2-Seater Sofa with gold trim & cushions!
+      c.save();
+      c.translate(28, bob * 0.6);
+      drawRoundedRect(c, -36, -104, 86, 94, 20);
+      c.fillStyle = '#d90429';
+      c.fill();
+      c.strokeStyle = '#ffd166';
+      c.lineWidth = 3.5;
+      c.stroke();
+      // Tufted buttons
+      c.fillStyle = '#ffd166';
+      for (const bx of [-14, 7, 28]) {
+        c.beginPath();
+        c.arc(bx, -74, 3.5, 0, Math.PI * 2);
+        c.fill();
+      }
+      // Rolled armrests & plush cushions
+      drawRoundedRect(c, -44, -64, 20, 54, 10);
+      c.fillStyle = '#ef233c';
+      c.fill();
+      c.stroke();
+      drawRoundedRect(c, 38, -64, 20, 54, 10);
+      c.fill();
+      c.stroke();
+      c.restore();
+    } else if (id === 'grocer_rice3') {
+      // TOWERING Stack of 3 Huge Bulging Rice Sacks!
+      drawRiceSack(c, 26, -24 + bob * 0.6, 66, 34);
+      drawRiceSack(c, 26, -58 + bob * 0.7, 64, 33);
+      drawRiceSack(c, 26, -91 + bob * 0.8, 62, 32);
+    } else if (id === 'musician_tuba') {
+      // GIANT Gleaming Brass Sousaphone / Tuba!
+      c.save();
+      c.translate(24, bob * 0.7);
+      c.strokeStyle = '#ffb703';
+      c.lineWidth = 14;
+      c.beginPath();
+      c.ellipse(4, -62, 32, 38, 0, 0, Math.PI * 2);
+      c.stroke();
+      c.fillStyle = '#ffd166';
+      c.strokeStyle = '#fb8500';
+      c.lineWidth = 3;
+      c.beginPath();
+      c.ellipse(-4, -118, 34, 16, -0.18, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.fillStyle = '#e07a00';
+      c.beginPath();
+      c.ellipse(-4, -118, 18, 8, -0.18, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    }
+  }
+
+  function drawCargoFront(c, id, bob) {
+    if (id === 'kid_balloon') {
+      // Airy floating helium balloons (clearly feather-light!)
+      const cols = ['#ff595e', '#ffca3a', '#4cc9f0'];
+      for (let i = 0; i < 3; i++) {
+        const bx = -24 + i * 13 + Math.sin(timeSec * 3 + i) * 3.5;
+        const by = -104 - i * 12 + bob;
+        c.strokeStyle = '#888';
+        c.lineWidth = 1.6;
+        c.beginPath();
+        c.moveTo(-14, -36 + bob);
+        c.lineTo(bx, by + 12);
+        c.stroke();
+        c.fillStyle = cols[i];
+        c.beginPath();
+        c.ellipse(bx, by, 11, 14, 0, 0, Math.PI * 2);
+        c.fill();
+      }
+    } else if (id === 'lady_flowers') {
+      c.fillStyle = '#ffd6e0';
+      c.beginPath();
+      c.moveTo(-20, -30 + bob);
+      c.lineTo(-34, -58 + bob);
+      c.lineTo(-6, -58 + bob);
+      c.closePath();
+      c.fill();
+      const fc = ['#ff595e', '#ffca3a', '#ff7597'];
+      for (let i = 0; i < 3; i++) {
+        c.fillStyle = fc[i];
+        c.beginPath();
+        c.arc(-27 + i * 7, -62 + bob, 6.5, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.fillStyle = '#ff9ebb';
+      drawRoundedRect(c, 14, -36 + bob, 22, 26, 4);
+      c.fill();
+    } else if (id === 'kid_teddy') {
+      c.save();
+      c.translate(-20, -36 + bob);
+      c.fillStyle = '#b07d56';
+      c.beginPath();
+      c.ellipse(0, 5, 19, 23, 0, 0, Math.PI * 2);
+      c.arc(0, -20, 16, 0, Math.PI * 2);
+      c.arc(-13, -32, 6.5, 0, Math.PI * 2);
+      c.arc(13, -32, 6.5, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#ffe5cc';
+      c.beginPath();
+      c.arc(0, -17, 6.5, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#2b2129';
+      c.beginPath();
+      c.arc(-5, -22, 2.2, 0, Math.PI * 2);
+      c.arc(5, -22, 2.2, 0, Math.PI * 2);
+      c.arc(0, -18, 2.5, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    } else if (id === 'chef_cake') {
+      c.save();
+      c.translate(-22, -44 + bob);
+      drawRoundedRect(c, -20, -30, 40, 42, 5);
+      c.fillStyle = 'rgba(255,255,255,0.92)';
+      c.fill();
+      c.strokeStyle = '#ff7597';
+      c.lineWidth = 2.5;
+      c.stroke();
+      c.fillStyle = '#ffe5ec';
+      c.fillRect(-14, -8, 28, 15);
+      c.fillRect(-10, -20, 20, 12);
+      c.fillStyle = '#e63946';
+      for (const sx of [-6, 0, 6]) {
+        c.beginPath();
+        c.arc(sx, -22, 3.5, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.restore();
+    } else if (id === 'grandma_melon') {
+      // Big woven basket holding 2 fat striped watermelons!
+      c.save();
+      c.translate(-22, -34 + bob);
+      for (const mx of [-11, 11]) {
+        c.fillStyle = '#38b000';
+        c.beginPath();
+        c.arc(mx, -10, 14, 0, Math.PI * 2);
+        c.fill();
+        c.strokeStyle = '#004b23';
+        c.lineWidth = 2.5;
+        c.beginPath();
+        c.arc(mx, -10, 10, -1.1, 1.1);
+        c.stroke();
+      }
+      c.fillStyle = '#c68b59';
+      c.beginPath();
+      c.moveTo(-26, -7);
+      c.lineTo(26, -7);
+      c.lineTo(20, 13);
+      c.lineTo(-20, 13);
+      c.closePath();
+      c.fill();
+      c.restore();
+    } else if (id === 'shopper_rice1') {
+      // Large single rice sack hoisted prominently on shoulder!
+      drawRiceSack(c, 22, -68 + bob, 52, 30);
+    } else if (id === 'walker_dog') {
+      // BIG Fluffy St. Bernard / Golden Dog standing prominently beside walker!
+      c.save();
+      c.translate(-44, bob * 0.6);
+      c.strokeStyle = '#e63946';
+      c.lineWidth = 3;
+      c.beginPath();
+      c.moveTo(26, -38);
+      c.quadraticCurveTo(10, -24, -4, -34);
+      c.stroke();
+      const wag = Math.sin(timeSec * 12) * 8;
+      c.strokeStyle = '#f4a261';
+      c.lineWidth = 8;
+      c.lineCap = 'round';
+      c.beginPath();
+      c.moveTo(20, -28);
+      c.lineTo(34, -42 + wag);
+      c.stroke();
+      c.fillStyle = '#f4a261';
+      drawRoundedRect(c, -22, -40, 44, 26, 12);
+      c.fill();
+      c.fillRect(-18, -16, 8, 17);
+      c.fillRect(11, -16, 8, 17);
+      c.beginPath();
+      c.arc(-22, -45, 16, 0, Math.PI * 2);
+      c.ellipse(-33, -42, 9, 6, 0, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#e76f51';
+      c.beginPath();
+      c.ellipse(-15, -42, 6, 11, 0.3, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#ff7597';
+      c.beginPath();
+      c.ellipse(-32, -35, 3.5, 6, 0.2, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#2b2129';
+      c.beginPath();
+      c.arc(-25, -48, 2.6, 0, Math.PI * 2);
+      c.arc(-37, -44, 3.2, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    } else if (id === 'gardener_palm') {
+      // Big terracotta pot & lush tropical palm!
+      c.save();
+      c.translate(-26, bob);
+      c.fillStyle = '#bc6c25';
+      c.beginPath();
+      c.moveTo(-19, -36);
+      c.lineTo(19, -36);
+      c.lineTo(14, -2);
+      c.lineTo(-14, -2);
+      c.closePath();
+      c.fill();
+      c.strokeStyle = '#7f5539';
+      c.lineWidth = 6.5;
+      c.beginPath();
+      c.moveTo(0, -36);
+      c.lineTo(-3, -88);
+      c.stroke();
+      c.fillStyle = '#2d6a4f';
+      for (const ang of [-1.2, -0.55, 0.15, 0.85, 1.45]) {
+        c.save();
+        c.translate(-3, -88);
+        c.rotate(ang);
+        c.beginPath();
+        c.ellipse(18, 0, 21, 6.5, 0, 0, Math.PI * 2);
+        c.fill();
+        c.restore();
+      }
+      c.restore();
+    } else if (id === 'delivery_cart') {
+      // LARGE Steel Hand-Truck Piled High with 4 Big Cardboard Parcels!
+      c.save();
+      c.translate(-36, 0);
+      c.strokeStyle = '#1d3557';
+      c.lineWidth = 5;
+      c.beginPath();
+      c.moveTo(16, -112);
+      c.lineTo(16, -8);
+      c.lineTo(-34, -8);
+      c.stroke();
+      c.fillStyle = '#2b2d42';
+      c.beginPath();
+      c.arc(14, -6, 9, 0, Math.PI * 2);
+      c.arc(-24, -6, 9, 0, Math.PI * 2);
+      c.fill();
+      const boxes = [
+        [-32, -38, 44, 29],
+        [-30, -67, 42, 28],
+        [-28, -94, 38, 26],
+        [-24, -117, 32, 22]
+      ];
+      boxes.forEach((b, idx) => {
+        const wob = Math.sin(timeSec * 5 + idx) * 1.5;
+        c.fillStyle = idx % 2 === 0 ? '#d4a373' : '#c68b59';
+        drawRoundedRect(c, b[0] + wob, b[1] + bob * 0.5, b[2], b[3], 4);
+        c.fill();
+        c.strokeStyle = '#7f5539';
+        c.lineWidth = 2;
+        c.stroke();
+        c.fillStyle = '#fefae0';
+        c.fillRect(b[0] + b[2] * 0.36 + wob, b[1] + bob * 0.5, 10, 8);
+      });
+      c.restore();
+    } else if (id === 'keeper_aquarium') {
+      // HUGE Sloshing Glass Aquarium Tank with Big Goldfish & Coral!
+      c.save();
+      c.translate(-14, -48 + bob);
+      drawRoundedRect(c, -38, -32, 76, 50, 7);
+      c.fillStyle = 'rgba(144, 224, 239, 0.82)';
+      c.fill();
+      const slosh = Math.sin(timeSec * 5) * 4;
+      c.fillStyle = '#00b4d8';
+      c.beginPath();
+      c.moveTo(-36, -18 + slosh);
+      c.lineTo(36, -18 - slosh);
+      c.lineTo(36, 16);
+      c.lineTo(-36, 16);
+      c.closePath();
+      c.fill();
+      c.strokeStyle = '#2d6a4f';
+      c.lineWidth = 3.5;
+      c.beginPath();
+      c.moveTo(-22, 15);
+      c.quadraticCurveTo(-26, 0, -18, -10);
+      c.moveTo(20, 15);
+      c.quadraticCurveTo(24, 2, 18, -8);
+      c.stroke();
+      for (let f = 0; f < 2; f++) {
+        const fx = -8 + f * 20 + Math.sin(timeSec * 3 + f * 2) * 6;
+        const fy = -2 - f * 8;
+        c.fillStyle = '#ff6d00';
+        c.beginPath();
+        c.ellipse(fx, fy, 8, 5, 0, 0, Math.PI * 2);
+        c.moveTo(fx + 6, fy);
+        c.lineTo(fx + 13, fy - 5);
+        c.lineTo(fx + 13, fy + 5);
+        c.fill();
+      }
+      drawRoundedRect(c, -38, -32, 76, 50, 7);
+      c.strokeStyle = '#ffffff';
+      c.lineWidth = 3;
+      c.stroke();
+      c.restore();
+    }
+  }
+
+  // =========================================================================
+  // 16. SLIM, BRIGHT BOTTOM PHOTO COLLECTION SHELF (Defect 3 Fix)
+  // =========================================================================
+  function drawBrightPhotoStrip() {
+    ctx.save();
+    // Bright warm ivory-cream & gold gallery ribbon (only 110px tall!)
+    const shGrad = ctx.createLinearGradient(0, GALLERY.y, 0, VH + 100);
+    shGrad.addColorStop(0, '#fffbf0');
+    shGrad.addColorStop(0.5, '#faedcd');
+    shGrad.addColorStop(1, '#f3d5b5');
+    ctx.fillStyle = shGrad;
+    ctx.fillRect(-300, GALLERY.y, VW + 600, VH - GALLERY.y + 150);
+
+    // Golden top moulding trim
+    ctx.fillStyle = '#e09f3e';
+    ctx.fillRect(-300, GALLERY.y, VW + 600, 5);
+
+    // Compact cheerful pastel camera badge on left
+    drawRoundedRect(ctx, 16, GALLERY.y + 16, 66, 78, 14);
+    ctx.fillStyle = '#ffe5ba';
+    ctx.fill();
+    ctx.strokeStyle = '#e09f3e';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    const camX = 49, camY = GALLERY.y + 57;
+    drawRoundedRect(ctx, camX - 20, camY - 13, 40, 26, 6);
+    ctx.fillStyle = '#ff9f1c';
+    ctx.fill();
+    ctx.fillStyle = '#e76f51';
+    drawRoundedRect(ctx, camX - 9, camY - 19, 18, 7, 3);
+    ctx.fill();
+    ctx.fillStyle = '#2b2d42';
+    ctx.beginPath();
+    ctx.arc(camX, camY, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#90e0ef';
+    ctx.beginPath();
+    ctx.arc(camX, camY, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle light photo outlines when empty
+    if (photos.length === 0 && !flyingPolaroid) {
+      ctx.strokeStyle = 'rgba(212, 163, 71, 0.35)';
+      ctx.lineWidth = 2.5;
+      for (let i = 0; i < 4; i++) {
+        drawRoundedRect(ctx, 98 + i * GALLERY.cardPitch, GALLERY.y + 9, GALLERY.cardW, GALLERY.cardH, 10);
+        ctx.stroke();
+      }
+    }
+
+    // Clip scrollable photo shelf
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(90, GALLERY.y + 4, VW - 96, GALLERY.h - 6);
+    ctx.clip();
+
+    // Draw BIG 132x98 photos filling the slim bright strip!
+    for (let i = 0; i < photos.length; i++) {
+      const ph = photos[i];
+      const px = 98 + i * GALLERY.cardPitch - GALLERY.scrollX;
+      if (px < -160 || px > VW + 160) continue;
+      const py = GALLERY.y + 8;
+      const tilt = ((i % 3) - 1) * 0.02;
+      const pop = 1 + ph.popAnim * 0.2;
+
+      ctx.save();
+      ctx.translate(px + GALLERY.cardW * 0.5, py + GALLERY.cardH * 0.5);
+      ctx.rotate(tilt);
+      ctx.scale(pop, pop);
+      ctx.shadowColor = 'rgba(120, 80, 30, 0.25)';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 3;
+      ctx.drawImage(ph.canvas, -GALLERY.cardW * 0.5, -GALLERY.cardH * 0.5, GALLERY.cardW, GALLERY.cardH);
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // Flying newly-snapped photo
+    if (flyingPolaroid) {
+      const fp = flyingPolaroid;
+      const t = Math.max(0, Math.min(1, fp.t));
+      const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      const cx = fp.startX + (fp.destX - fp.startX) * ease;
+      const cy = fp.startY + (fp.destY - fp.startY) * ease;
+      const sc = 1.85 - 0.85 * ease;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(Math.sin(t * Math.PI) * 0.1);
+      ctx.scale(sc, sc);
+      ctx.shadowColor = 'rgba(0,0,0,0.35)';
+      ctx.shadowBlur = 18;
+      ctx.drawImage(fp.photo.canvas, -GALLERY.cardW * 0.5, -GALLERY.cardH * 0.5, GALLERY.cardW, GALLERY.cardH);
+      ctx.restore();
+    }
+
+    // Zoomed photo inspection modal on tap
+    if (zoomedPhoto) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(30, 22, 40, 0.38)';
+      ctx.fillRect(0, 0, VW, VH);
+      ctx.translate(VW * 0.5, VH * 0.44);
+      ctx.scale(2.8, 2.8);
+      ctx.shadowColor = 'rgba(0,0,0,0.45)';
+      ctx.shadowBlur = 20;
+      ctx.drawImage(zoomedPhoto.photo.canvas, -GALLERY.cardW * 0.5, -GALLERY.cardH * 0.5, GALLERY.cardW, GALLERY.cardH);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function drawMuteButton() {
+    ctx.save();
+    ctx.translate(MUTE_BTN.x, MUTE_BTN.y);
+    ctx.fillStyle = 'rgba(255, 252, 242, 0.88)';
+    ctx.beginPath();
+    ctx.arc(0, 0, MUTE_BTN.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#d4a347';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#5c4033';
+    ctx.beginPath();
+    ctx.moveTo(-10, -5);
+    ctx.lineTo(-3, -5);
+    ctx.lineTo(3, -10);
+    ctx.lineTo(3, 10);
+    ctx.lineTo(-3, 5);
+    ctx.lineTo(-10, 5);
+    ctx.closePath();
+    ctx.fill();
+
+    if (!SFX.isMuted()) {
+      ctx.strokeStyle = '#5c4033';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(4, 0, 5.5, -0.7, 0.7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(4, 0, 10, -0.7, 0.7);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#ef476f';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(-11, -11);
+      ctx.lineTo(11, 11);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawAnimatedHandGuide() {
+    if (hasEverDragged || phase !== 'PLAY' || queue.length === 0) return;
+    const cycle = (idleHintTimer % 2.4) / 2.4;
+    const startX = QUEUE_SLOTS[0].x, startY = QUEUE_SLOTS[0].y - 75;
+    const endX = ELEV.cx, endY = ELEV.baseTopY + 170;
+    const t = Math.min(1, Math.max(0, (cycle - 0.15) / 0.65));
+    const ease = 1 - Math.pow(1 - t, 3);
+    const hx = startX + (endX - startX) * ease;
+    const hy = startY + (endY - startY) * ease - Math.sin(t * Math.PI) * 50;
+    const alpha = cycle < 0.1 ? cycle * 10 : cycle > 0.85 ? (1 - cycle) / 0.15 : 1;
+
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.92;
+    ctx.translate(hx, hy);
+    ctx.rotate(-0.25);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#3d2c2e';
+    ctx.lineWidth = 3;
+    drawRoundedRect(ctx, -13, -6, 28, 30, 10);
+    ctx.fill();
+    ctx.stroke();
+    drawRoundedRect(ctx, -10, -28, 11, 25, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawParticlesAndFireworks() {
+    for (const fw of fireworks) {
+      ctx.fillStyle = fw.color;
+      ctx.beginPath();
+      ctx.arc(fw.x, fw.y, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const pt of particles) {
+      const alpha = Math.max(0, 1 - pt.life / pt.maxLife);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(pt.x, pt.y);
+      ctx.rotate(pt.rot);
+      ctx.fillStyle = pt.color;
+      if (pt.kind === 'star') {
+        drawStarShape(ctx, 0, 0, pt.size, pt.size * 0.45, 5);
+        ctx.fill();
+      } else if (pt.kind === 'puff') {
+        ctx.beginPath();
+        ctx.arc(0, 0, pt.size * (0.7 + (pt.life / pt.maxLife) * 0.6), 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillRect(-pt.size * 0.5, -pt.size * 0.35, pt.size, pt.size * 0.7);
+      }
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 17. MASTER RENDER LOOP
+  // =========================================================================
+  function render() {
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    const light = getSceneLighting(skyBlend);
+
+    // 1. Department store, panoramic sky windows & full-room daylight/sunset/night lighting
+    drawDepartmentStoreScene(light);
+
+    // 2. Left waiting lounge & 3-cushion bench
+    drawWaitingLoungeAndBench();
+
+    // 3. Central wide bright glass elevator, sinking springs & door button
+    drawElevatorAndButton(light);
+
+    // 4. Atmospheric full-hall lighting wash (ties Morning/Noon/Evening/Night across whole scene)
+    ctx.fillStyle = light.tintCss;
+    ctx.fillRect(-300, -200, VW + 600, GALLERY.y + 200);
+
+    // 5. Full-Width Foreground Queue (drawn right-to-left so front passenger stands out crisp & huge!)
+    for (let i = Math.min(queue.length - 1, QUEUE_VISIBLE - 1); i >= 0; i--) {
+      const p = queue[i];
+      const hopY = -Math.sin(p.hopAnim * Math.PI) * 20;
+      drawPassengerCharacter(ctx, p, p.x, p.y + hopY, p.scale, false, false);
+    }
+
+    // 6. Slim, bright bottom photo collection shelf & UI icons
+    drawBrightPhotoStrip();
+    drawParticlesAndFireworks();
+    drawMuteButton();
+    drawAnimatedHandGuide();
+
+    // 7. Dragged passenger lifted cleanly above everything
+    if (dragPassenger) {
+      drawPassengerCharacter(ctx, dragPassenger, dragX, dragY + 46, 1.24, false, false);
+    }
+
+    // Camera flash
+    if (flashAlpha > 0) {
+      ctx.fillStyle = `rgba(255, 255, 255, ${flashAlpha})`;
+      ctx.fillRect(-300, -300, VW + 600, VH + 600);
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 18. TOUCH & POINTER INPUT
+  // =========================================================================
+  let activePointerId = null;
+
+  function onPointerDown(e) {
+    if (e.cancelable) e.preventDefault();
+    SFX.unlock();
+    if (activePointerId !== null && e.pointerId !== activePointerId) return;
+
+    const pt = toVirtual(e.clientX, e.clientY);
+
+    if (zoomedPhoto) {
+      zoomedPhoto = null;
+      return;
+    }
+
+    // 1. Mute toggle
+    if (Math.hypot(pt.x - MUTE_BTN.x, pt.y - MUTE_BTN.y) <= MUTE_BTN.r + 12) {
+      SFX.toggleMute();
+      return;
+    }
+
+    // 2. Tap Golden Star Ribbon to chime stars
+    if (pt.x >= 880 && pt.x <= 1270 && pt.y >= 10 && pt.y <= 105 && goldenStars.length > 0) {
+      goldenStars.forEach(st => { st.pulse = 1; });
+      SFX.starDing(Math.floor(Math.random() * 6));
+      spawnConfettiBurst(pt.x, pt.y, 14, true);
+      return;
+    }
+
+    // 3. Slim Bottom Photo Strip: scroll or tap to enlarge photo
+    if (pt.y >= GALLERY.y && photos.length > 0) {
+      activePointerId = e.pointerId;
+      GALLERY.isDragging = true;
+      GALLERY.dragStartX = pt.x;
+      GALLERY.scrollStartX = GALLERY.scrollX;
+      GALLERY.moved = false;
+      return;
+    }
+
+    if (phase !== 'PLAY') return;
+
+    // 4. Big Door-Close Button
+    if (Math.hypot(pt.x - CLOSE_BTN.x, pt.y - CLOSE_BTN.y) <= CLOSE_BTN.r + 20) {
+      if (cabinCrew.length > 0) {
+        triggerCloseDoors(false);
+      } else {
+        emptyBtnBounce = 1;
+        SFX.putBack();
+      }
+      return;
+    }
+
+    // 5. Grab Front Passenger on the Golden Star Mat (extra-generous hitbox covering huge cargo!)
+    if (queue.length > 0) {
+      const front = queue[0];
+      if (pt.x >= front.x - 115 && pt.x <= front.x + 125 && pt.y >= front.y - 220 && pt.y <= front.y + 38) {
+        activePointerId = e.pointerId;
+        dragPassenger = queue.shift();
+        updateQueueTargets();
+        dragX = pt.x;
+        dragY = pt.y - 24;
+        hasEverDragged = true;
+        SFX.pickup(dragPassenger.type.weight);
+        return;
+      }
+      // Tapping someone further down the wide carpet makes the front passenger hop playfully to say "Me first!"
+      if (pt.x > front.x + 125 && pt.y >= 510 && pt.y < GALLERY.y) {
+        front.hopAnim = 1;
+        SFX.pickup(14);
+      }
+    }
+  }
+
+  function onPointerMove(e) {
+    if (e.cancelable) e.preventDefault();
+    if (e.pointerId !== activePointerId) return;
+    const pt = toVirtual(e.clientX, e.clientY);
+
+    if (GALLERY.isDragging) {
+      const dx = pt.x - GALLERY.dragStartX;
+      if (Math.abs(dx) > 8) GALLERY.moved = true;
+      const maxScroll = Math.max(0, photos.length * GALLERY.cardPitch - 1140);
+      GALLERY.scrollX = Math.max(0, Math.min(maxScroll, GALLERY.scrollStartX - dx));
+      GALLERY.targetScrollX = GALLERY.scrollX;
+      return;
+    }
+
+    if (dragPassenger) {
+      dragX = pt.x;
+      dragY = pt.y - 24;
+    }
+  }
+
+  function onPointerUp(e) {
+    if (e.cancelable) e.preventDefault();
+    if (e.pointerId !== activePointerId) return;
+    const pt = toVirtual(e.clientX, e.clientY);
+
+    if (GALLERY.isDragging) {
+      GALLERY.isDragging = false;
+      activePointerId = null;
+      if (!GALLERY.moved && pt.x >= 92) {
+        const idx = Math.floor((pt.x + GALLERY.scrollX - 98) / GALLERY.cardPitch);
+        if (idx >= 0 && idx < photos.length) {
+          photos[idx].popAnim = 1;
+          zoomedPhoto = { photo: photos[idx], timer: 2.0 };
+          SFX.starDing(idx);
+        }
+      }
+      return;
+    }
+
+    if (dragPassenger) {
+      const p = dragPassenger;
+      dragPassenger = null;
+      activePointerId = null;
+
+      // Drop into Center Wide Glass Elevator?
+      const inElevator = Math.abs(dragX - ELEV.cx) < ELEV.cabinW * 0.64 &&
+                         dragY > ELEV.shaftTop - 25 && dragY < ELEV.shaftBottom + 35;
+      // Drop onto Left Waiting Bench?
+      const inBench = dragX < 395 && dragY > 230 && dragY < 535;
+
+      if (inElevator && phase === 'PLAY') {
+        boardFrontPassenger(p, dragX, dragY);
+      } else if (inBench && phase === 'PLAY') {
+        const ok = skipFrontPassenger(p);
+        if (!ok) {
+          benchRejectShake = 1;
+          SFX.benchFull();
+          p.x = dragX;
+          p.y = dragY + 46;
+          p.scale = 1.24;
+          queue.unshift(p);
+          updateQueueTargets();
+        }
+      } else {
+        SFX.putBack();
+        p.x = dragX;
+        p.y = dragY + 46;
+        p.scale = 1.24;
+        queue.unshift(p);
+        updateQueueTargets();
+      }
+    }
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown, { passive: false });
+  window.addEventListener('pointermove', onPointerMove, { passive: false });
+  window.addEventListener('pointerup', onPointerUp, { passive: false });
+  window.addEventListener('pointercancel', onPointerUp, { passive: false });
+
+  document.addEventListener('touchmove', (e) => {
+    if (e.cancelable) e.preventDefault();
+  }, { passive: false });
+  document.addEventListener('gesturestart', (e) => e.preventDefault());
+
+  // =========================================================================
+  // 19. BOOTSTRAP
+  // =========================================================================
+  refillQueue(true);
+  recalcElevatorLoad();
+
+  let lastTs = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+    lastTs = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
